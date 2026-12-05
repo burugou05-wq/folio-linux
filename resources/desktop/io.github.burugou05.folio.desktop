@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Folio
+Name[ja]=Folio
+GenericName=Illustration Library
+GenericName[ja]=イラスト作品ライブラリ
+Comment=Native illustration and manga library with semantic search and Google Drive sync
+Comment[ja]=ネイティブなイラスト・漫画作品ライブラリ（AI意味検索・Google ドライブ同期対応）
+Exec=folio-linux %U
+Icon=folio-linux
+Terminal=false
+Categories=Graphics;Viewer;Photography;
+MimeType=image/png;image/jpeg;image/webp;image/gif;image/avif;image/heif;
+StartupNotify=true
+StartupWMClass=folio-linux
+Keywords=illustration;manga;artwork;gallery;viewer;pixiv;

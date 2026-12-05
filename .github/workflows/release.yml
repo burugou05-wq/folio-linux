@@ -1,0 +1,87 @@
+name: Release Folio Linux
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.1.10)"
+        required: true
+        default: "v1.1.10"
+
+permissions:
+  contents: write
+
+jobs:
+  build-arch-x86_64:
+    runs-on: ubuntu-24.04
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Update pacman and install build dependencies
+        run: |
+          pacman -Syu --noconfirm \
+            base-devel cmake ninja pkgconf git zstd tar \
+            qt6-base qt6-declarative qt6-webengine qt6-svg qt6-wayland \
+            qt6-imageformats qt6-avif-image-plugin qtkeychain-qt6 \
+            exiv2 libheif sqlite onnxruntime-cpu sentencepiece \
+            hicolor-icon-theme
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure and build
+        env:
+          FOLIO_GOOGLE_CLIENT_ID: ${{ secrets.FOLIO_GOOGLE_CLIENT_ID }}
+          FOLIO_GOOGLE_CLIENT_SECRET: ${{ secrets.FOLIO_GOOGLE_CLIENT_SECRET }}
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG_NAME="${{ github.event.inputs.tag }}"
+          fi
+          VERSION="${TAG_NAME#v}"
+          echo "RELEASE_VERSION=${VERSION}" >> "${GITHUB_ENV}"
+          echo "RELEASE_TAG=${TAG_NAME}" >> "${GITHUB_ENV}"
+
+          REPO_SLUG="${{ github.repository }}"
+
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DFOLIO_REPO_SLUG="${REPO_SLUG}" \
+            -DFOLIO_GOOGLE_CLIENT_ID="${FOLIO_GOOGLE_CLIENT_ID}" \
+            -DFOLIO_GOOGLE_CLIENT_SECRET="${FOLIO_GOOGLE_CLIENT_SECRET}" \
+            -DFOLIO_BUILD_TESTS=ON
+          cmake --build build --parallel "$(nproc)"
+
+      - name: Run test suite
+        run: |
+          QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
+
+      - name: Package binary tarball and checksums
+        run: |
+          mkdir -p stage dist
+          DESTDIR="${PWD}/stage" cmake --install build
+          cp LICENSE stage/LICENSE
+          tar --zstd -cf "dist/folio-linux-${RELEASE_VERSION}-linux-x86_64.tar.zst" -C stage usr LICENSE
+          (cd dist && sha256sum "folio-linux-${RELEASE_VERSION}-linux-x86_64.tar.zst" > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "Folio Linux v${{ env.RELEASE_VERSION }}"
+          body: |
+            ## Installation on Arch Linux (AUR)
+
+            ```bash
+            yay -S folio-linux
+            # or prebuilt binary:
+            yay -S folio-linux-bin
+            ```
+          files: |
+            dist/folio-linux-*.tar.zst
+            dist/SHA256SUMS.txt

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect x="24" y="24" width="464" height="464" rx="104" fill="#1E2025"/>
+  <rect x="24" y="24" width="464" height="464" rx="104" fill="none" stroke="#383B43" stroke-width="6"/>
+  <!-- Back stacked card -->
+  <g transform="rotate(-7 256 256)">
+    <rect x="122" y="106" width="248" height="300" rx="22" fill="#2B2E36" stroke="#454954" stroke-width="5"/>
+  </g>
+  <!-- Middle stacked card -->
+  <g transform="rotate(4 256 256)">
+    <rect x="134" y="102" width="248" height="304" rx="22" fill="#353841" stroke="#535865" stroke-width="5"/>
+  </g>
+  <!-- Front illustration sheet -->
+  <rect x="136" y="108" width="244" height="296" rx="22" fill="#FAFAFC" stroke="#DADCE2" stroke-width="4"/>
+  <!-- Inner artwork canvas frame -->
+  <rect x="160" y="132" width="196" height="196" rx="14" fill="#EBEDF1"/>
+  <!-- Minimalist geometric horizon + emblem (quiet gallery aesthetic) -->
+  <circle cx="294" cy="186" r="24" fill="#5A5E66"/>
+  <path d="M160 288 L224 226 L274 274 L306 244 L356 296 L356 314 C356 322 350 328 342 328 L174 328 C166 328 160 322 160 314 Z" fill="#2B2D33"/>
+  <!-- Minimal caption bars below canvas -->
+  <rect x="162" y="348" width="124" height="14" rx="7" fill="#2B2D33"/>
+  <rect x="162" y="372" width="76" height="10" rx="5" fill="#A0A5B0"/>
+</svg>

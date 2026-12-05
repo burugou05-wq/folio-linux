@@ -1,0 +1,14 @@
+build/
+dist/
+*.user
+*.autosave
+.DS_Store
+oauth-defaults.json
+packaging/arch/src/
+packaging/arch/pkg/
+packaging/arch/*.tar.*
+packaging/arch-bin/src/
+packaging/arch-bin/pkg/
+packaging/arch-bin/*.tar.*
+.cache/
+compile_commands.json

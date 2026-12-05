@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/">
+        <file>icons/folio-linux.svg</file>
+    </qresource>
+</RCC>

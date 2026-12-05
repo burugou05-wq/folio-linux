@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.burugou05.folio</id>
+  <name>Folio</name>
+  <summary>Native illustration and manga library for Linux</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+
+  <description>
+    <p>
+      Folio is a native Linux desktop artwork library built with C++20 and Qt 6 (Material Design 3),
+      designed for collecting, organizing, and browsing illustrations and multi-page manga.
+    </p>
+    <ul>
+      <li>Fast local gallery backed by XDG storage with EXIF-aware async thumbnails (JPEG, PNG, WebP, GIF, AVIF, HEIC)</li>
+      <li>Zoomable single-page and vertical-scroll manga viewer with drag-and-drop page appending</li>
+      <li>X (Twitter) and pixiv URL importing with embedded pixiv WebEngine authentication</li>
+      <li>On-device visual color analysis and Japanese CLIP semantic &amp; visual similarity search</li>
+      <li>Three-way Google Drive sync compatible with Folio for macOS, Windows, and Android</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">io.github.burugou05.folio.desktop</launchable>
+  <url type="homepage">https://github.com/burugou05-wq/folio-linux</url>
+  <url type="bugtracker">https://github.com/burugou05-wq/folio-linux/issues</url>
+
+  <provides>
+    <binary>folio-linux</binary>
+  </provides>
+
+  <releases>
+    <release version="1.1.10" date="2026-12-05">
+      <description>
+        <p>Initial Linux desktop release with full feature parity to Folio v1.1.10.</p>
+      </description>
+    </release>
+  </releases>
+
+  <content_rating type="oars-1.1" />
+</component>

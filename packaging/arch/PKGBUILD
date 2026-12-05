@@ -1,0 +1,84 @@
+# Maintainer: burugou05-wq <https://github.com/burugou05-wq>
+pkgname=folio-linux
+pkgver=1.1.10
+pkgrel=1
+pkgdesc="Native illustration and manga library for Linux (C++20 / Qt 6 / Material Design 3)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/burugou05-wq/folio-linux"
+license=('MIT')
+depends=(
+  'qt6-base'
+  'qt6-declarative'
+  'qt6-webengine'
+  'qt6-svg'
+  'qt6-wayland'
+  'qt6-imageformats'
+  'qt6-avif-image-plugin'
+  'qtkeychain-qt6'
+  'exiv2'
+  'libheif'
+  'sqlite'
+  'hicolor-icon-theme'
+)
+makedepends=(
+  'cmake'
+  'ninja'
+  'pkgconf'
+  'git'
+  'onnxruntime'
+  'sentencepiece'
+)
+optdepends=(
+  'onnxruntime: on-device Japanese CLIP visual and semantic search inference'
+  'sentencepiece: native SentencePiece tokenizer acceleration'
+  'kimageformats: additional image format plugins (PSD, JXL, etc.)'
+  'ttf-material-symbols-variable: Material Symbols Rounded UI icon font'
+)
+provides=('folio-linux')
+conflicts=('folio-linux-bin' 'folio-linux-git')
+source=("$pkgname-$pkgver.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  local _src_dir
+  if [[ -d "${srcdir}/Folio-Linux-${pkgver}" ]]; then
+    _src_dir="${srcdir}/Folio-Linux-${pkgver}"
+  else
+    _src_dir="${srcdir}/folio-linux-${pkgver}"
+  fi
+
+  local _cmake_args=(
+    -B "${srcdir}/build"
+    -S "${_src_dir}"
+    -G Ninja
+    -DCMAKE_BUILD_TYPE=Release
+    -DCMAKE_INSTALL_PREFIX=/usr
+    -DFOLIO_BUILD_TESTS=ON
+  )
+
+  if [[ -n "${FOLIO_GOOGLE_CLIENT_ID:-}" ]]; then
+    _cmake_args+=("-DFOLIO_GOOGLE_CLIENT_ID=${FOLIO_GOOGLE_CLIENT_ID}")
+  fi
+  if [[ -n "${FOLIO_GOOGLE_CLIENT_SECRET:-}" ]]; then
+    _cmake_args+=("-DFOLIO_GOOGLE_CLIENT_SECRET=${FOLIO_GOOGLE_CLIENT_SECRET}")
+  fi
+
+  cmake "${_cmake_args[@]}"
+  cmake --build "${srcdir}/build"
+}
+
+check() {
+  QT_QPA_PLATFORM=offscreen ctest --test-dir "${srcdir}/build" --output-on-failure
+}
+
+package() {
+  local _src_dir
+  if [[ -d "${srcdir}/Folio-Linux-${pkgver}" ]]; then
+    _src_dir="${srcdir}/Folio-Linux-${pkgver}"
+  else
+    _src_dir="${srcdir}/folio-linux-${pkgver}"
+  fi
+
+  DESTDIR="${pkgdir}" cmake --install "${srcdir}/build"
+  install -Dm644 "${_src_dir}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}
