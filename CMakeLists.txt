@@ -14,6 +14,7 @@ set(CMAKE_AUTOUIC ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(FOLIO_BUILD_TESTS "Build automated unit and integration tests" ON)
+option(FOLIO_PREFER_DYNAMIC_AI "Load ONNX Runtime dynamically at runtime and use built-in SentencePiece tokenizer" ON)
 set(FOLIO_REPO_SLUG "burugou05-wq/folio-linux" CACHE STRING "GitHub repository owner/name for updates and links")
 set(FOLIO_GOOGLE_CLIENT_ID "" CACHE STRING "Optional build-time Google OAuth Client ID")
 set(FOLIO_GOOGLE_CLIENT_SECRET "" CACHE STRING "Optional build-time Google OAuth Client Secret")
@@ -41,14 +42,16 @@ if(PkgConfig_FOUND)
     pkg_check_modules(LIBHEIF QUIET IMPORTED_TARGET libheif)
 endif()
 
-find_path(SYSTEM_ONNXRUNTIME_INCLUDE_DIR
-    NAMES onnxruntime_c_api.h onnxruntime/onnxruntime_c_api.h
-    PATH_SUFFIXES onnxruntime onnxruntime/core/session
-)
-find_library(SYSTEM_ONNXRUNTIME_LIBRARY NAMES onnxruntime)
+if(NOT FOLIO_PREFER_DYNAMIC_AI)
+    find_path(SYSTEM_ONNXRUNTIME_INCLUDE_DIR
+        NAMES onnxruntime_c_api.h onnxruntime/onnxruntime_c_api.h
+        PATH_SUFFIXES onnxruntime onnxruntime/core/session
+    )
+    find_library(SYSTEM_ONNXRUNTIME_LIBRARY NAMES onnxruntime)
 
-find_path(SYSTEM_SENTENCEPIECE_INCLUDE_DIR NAMES sentencepiece_processor.h)
-find_library(SYSTEM_SENTENCEPIECE_LIBRARY NAMES sentencepiece)
+    find_path(SYSTEM_SENTENCEPIECE_INCLUDE_DIR NAMES sentencepiece_processor.h)
+    find_library(SYSTEM_SENTENCEPIECE_LIBRARY NAMES sentencepiece)
+endif()
 
 qt_standard_project_setup(REQUIRES 6.5)
 

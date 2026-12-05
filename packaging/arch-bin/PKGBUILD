@@ -13,7 +13,8 @@ depends=(
   'qt6-svg'
   'qt6-wayland'
   'qt6-imageformats'
-  'qt6-avif-image-plugin'
+  'kimageformats'
+  'libavif'
   'qtkeychain-qt6'
   'exiv2'
   'libheif'
@@ -22,8 +23,7 @@ depends=(
 )
 optdepends=(
   'onnxruntime: on-device Japanese CLIP visual and semantic search inference'
-  'sentencepiece: native SentencePiece tokenizer acceleration'
-  'kimageformats: additional image format plugins (PSD, JXL, etc.)'
+  'qt6-avif-image-plugin: alternative Qt6 AVIF plugin (AUR)'
   'ttf-material-symbols-variable: Material Symbols Rounded UI icon font'
 )
 provides=('folio-linux')

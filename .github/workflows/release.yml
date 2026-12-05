@@ -25,9 +25,8 @@ jobs:
           pacman -Syu --noconfirm \
             base-devel cmake ninja pkgconf git zstd tar \
             qt6-base qt6-declarative qt6-webengine qt6-svg qt6-wayland \
-            qt6-imageformats qt6-avif-image-plugin qtkeychain-qt6 \
-            exiv2 libheif sqlite onnxruntime-cpu sentencepiece \
-            hicolor-icon-theme
+            qt6-imageformats kimageformats libavif qtkeychain-qt6 \
+            exiv2 libheif sqlite hicolor-icon-theme
 
       - name: Checkout repository
         uses: actions/checkout@v4
