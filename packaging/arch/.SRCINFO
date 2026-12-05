@@ -30,6 +30,6 @@ pkgbase = folio-linux
 	conflicts = folio-linux-bin
 	conflicts = folio-linux-git
 	source = folio-linux-1.1.10.tar.gz::https://github.com/burugou05-wq/folio-linux/archive/refs/tags/v1.1.10.tar.gz
-	sha256sums = SKIP
+	sha256sums = b1db02f626dc581d1357aeb13308755c7d386f9164702f78eab600550df14697
 
 pkgname = folio-linux
