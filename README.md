@@ -12,7 +12,28 @@
 
 ## インストール（Arch Linux / `yay`）
 
-### AUR から導入する場合（公開後）
+### 公式 GitHub pacman リポジトリから導入する場合（全世界から `yay` / `pacman` で導入・自動更新可）
+
+初回のみ `/etc/pacman.conf` に `[folio-linux]` リポジトリを追加します：
+
+```bash
+printf '\n[folio-linux]\nSigLevel = Optional TrustAll\nServer = https://burugou05-wq.github.io/folio-linux/$arch\n' | sudo tee -a /etc/pacman.conf
+yay -Sy folio-linux
+```
+
+またはセットアップスクリプト1行で導入できます：
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/burugou05-wq/folio-linux/main/scripts/setup-pacman-repo.sh)
+```
+
+アイコンフォントおよびオンデバイス AI 推論を併用する場合：
+
+```bash
+yay -S folio-linux onnxruntime-cpu ttf-material-symbols-variable-git
+```
+
+### AUR から導入する場合（AUR 登録再開・公開後）
 
 ```bash
 # ソースからビルドして導入
@@ -23,12 +44,6 @@ yay -S folio-linux-bin
 
 # 最新開発版を導入
 yay -S folio-linux-git
-```
-
-アイコンフォントおよびオンデバイス AI 推論を併用する場合：
-
-```bash
-yay -S folio-linux onnxruntime-cpu ttf-material-symbols-variable-git
 ```
 
 ### このリポジトリからローカル導入する場合（AUR 公開前でも可）

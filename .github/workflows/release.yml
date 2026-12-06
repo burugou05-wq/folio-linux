@@ -13,6 +13,12 @@ on:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
 
 jobs:
   build-arch-x86_64:
@@ -23,7 +29,7 @@ jobs:
       - name: Update pacman and install build dependencies
         run: |
           pacman -Syu --noconfirm \
-            base-devel cmake ninja pkgconf git zstd tar \
+            base-devel cmake ninja pkgconf git zstd tar gzip curl sudo \
             qt6-base qt6-declarative qt6-webengine qt6-svg qt6-wayland \
             qt6-imageformats kimageformats libavif qtkeychain-qt6 \
             exiv2 libheif sqlite hicolor-icon-theme
@@ -68,19 +74,110 @@ jobs:
           (cd dist && sha256sum "folio-linux-${RELEASE_VERSION}-linux-x86_64.tar.zst" > SHA256SUMS.txt)
           ls -lh dist/
 
+      - name: Package Arch pacman repository (for GitHub Pages)
+        env:
+          FOLIO_GOOGLE_CLIENT_ID: ${{ secrets.FOLIO_GOOGLE_CLIENT_ID }}
+          FOLIO_GOOGLE_CLIENT_SECRET: ${{ secrets.FOLIO_GOOGLE_CLIENT_SECRET }}
+        run: |
+          id -u builder >/dev/null 2>&1 || useradd -m builder
+          rm -rf /tmp/aur-pkg
+          mkdir -p /tmp/aur-pkg
+          cp packaging/arch/PKGBUILD /tmp/aur-pkg/PKGBUILD
+          sed -i "s/^pkgver=.*/pkgver=${RELEASE_VERSION}/" /tmp/aur-pkg/PKGBUILD
+          TARBALL_URL="https://github.com/${{ github.repository }}/archive/refs/tags/${RELEASE_TAG}.tar.gz"
+          TARBALL_SHA="$(curl -fsSL "${TARBALL_URL}" | sha256sum | awk '{print $1}')"
+          sed -i "s/^sha256sums=.*/sha256sums=('${TARBALL_SHA}')/" /tmp/aur-pkg/PKGBUILD
+          chown -R builder:builder /tmp/aur-pkg
+
+          su -s /bin/bash builder -c "cd /tmp/aur-pkg && makepkg -fc --noconfirm"
+
+          rm -rf pages-site
+          mkdir -p pages-site/x86_64
+          cp /tmp/aur-pkg/folio-linux-*.pkg.tar.zst pages-site/x86_64/
+          repo-add pages-site/x86_64/folio-linux.db.tar.gz pages-site/x86_64/*.pkg.tar.zst
+          rm -f pages-site/x86_64/folio-linux.db pages-site/x86_64/folio-linux.files
+          cp -f pages-site/x86_64/folio-linux.db.tar.gz pages-site/x86_64/folio-linux.db
+          cp -f pages-site/x86_64/folio-linux.files.tar.gz pages-site/x86_64/folio-linux.files
+
+          touch pages-site/.nojekyll
+          OWNER="${GITHUB_REPOSITORY_OWNER}"
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          PAGES_BASE_URL="https://${OWNER}.github.io/${REPO_NAME}"
+          cat > pages-site/index.html <<HTML
+          <!doctype html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <title>Folio for Linux - Arch Linux Pacman Repository</title>
+            <style>
+              body { font-family: system-ui, sans-serif; max-width: 760px; margin: 3rem auto; padding: 0 1.5rem; line-height: 1.6; }
+              pre { background: #1e1e2e; color: #cdd6f4; padding: 1rem; border-radius: 8px; overflow-x: auto; }
+            </style>
+          </head>
+          <body>
+            <h1>Folio for Linux — Arch Linux Repository</h1>
+            <p>Latest release: <strong>v${RELEASE_VERSION}</strong></p>
+            <h2>1. Add repository to <code>/etc/pacman.conf</code></h2>
+            <pre>[folio-linux]
+          SigLevel = Optional TrustAll
+          Server = ${PAGES_BASE_URL}/\$arch</pre>
+            <h2>2. Install with <code>yay</code> or <code>pacman</code></h2>
+            <pre>yay -Sy folio-linux</pre>
+            <p><a href="https://github.com/${GITHUB_REPOSITORY}">GitHub Repository</a></p>
+          </body>
+          </html>
+          HTML
+          ls -lh pages-site/x86_64/
+
+      - name: Upload pacman repository artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pacman-pages-site
+          path: pages-site
+          retention-days: 7
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: "Folio Linux v${{ env.RELEASE_VERSION }}"
           body: |
-            ## Installation on Arch Linux (AUR)
+            ## Installation on Arch Linux (`yay` / `pacman`)
+
+            Add the Folio Linux repository to `/etc/pacman.conf` (once) and install with `yay`:
 
             ```bash
-            yay -S folio-linux
-            # or prebuilt binary:
-            yay -S folio-linux-bin
+            printf '\n[folio-linux]\nSigLevel = Optional TrustAll\nServer = https://burugou05-wq.github.io/folio-linux/$arch\n' | sudo tee -a /etc/pacman.conf
+            yay -Sy folio-linux
+            ```
+
+            Or using the helper script:
+
+            ```bash
+            bash <(curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/scripts/setup-pacman-repo.sh)
             ```
           files: |
             dist/folio-linux-*.tar.zst
             dist/SHA256SUMS.txt
+
+  deploy-pages:
+    needs: build-arch-x86_64
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download pacman repository artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: pacman-pages-site
+          path: pages-site
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages-site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
