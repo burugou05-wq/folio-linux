@@ -1,6 +1,6 @@
 pkgbase = folio-linux
 	pkgdesc = Native illustration and manga library for Linux (C++20 / Qt 6 / Material Design 3)
-	pkgver = 1.1.10
+	pkgver = 1.1.11
 	pkgrel = 1
 	url = https://github.com/burugou05-wq/folio-linux
 	arch = x86_64
@@ -29,7 +29,7 @@ pkgbase = folio-linux
 	provides = folio-linux
 	conflicts = folio-linux-bin
 	conflicts = folio-linux-git
-	source = folio-linux-1.1.10.tar.gz::https://github.com/burugou05-wq/folio-linux/archive/refs/tags/v1.1.10.tar.gz
+	source = folio-linux-1.1.11.tar.gz::https://github.com/burugou05-wq/folio-linux/archive/refs/tags/v1.1.11.tar.gz
 	sha256sums = b1db02f626dc581d1357aeb13308755c7d386f9164702f78eab600550df14697
 
 pkgname = folio-linux

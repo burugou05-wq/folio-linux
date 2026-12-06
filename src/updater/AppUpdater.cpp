@@ -147,9 +147,9 @@ std::optional<GitHubReleaseInfo> AppUpdater::parseLatestReleaseJson(const QByteA
         cleanVer.remove(0, 1);
     }
 
-    const QString archNeedle = arch.contains(QStringLiteral("arm64")) || arch.contains(QStringLiteral("aarch64"))
-        ? QStringLiteral("aarch64")
-        : QStringLiteral("x86_64");
+    const bool isArm = arch.contains(QStringLiteral("arm64")) || arch.contains(QStringLiteral("aarch64"));
+    const QString archNeedle = isArm ? QStringLiteral("aarch64") : QStringLiteral("x86_64");
+    const QString foreignArchNeedle = isArm ? QStringLiteral("x86_64") : QStringLiteral("aarch64");
 
     QString pkgUrl;
     QString pkgName;
@@ -165,6 +165,13 @@ std::optional<GitHubReleaseInfo> AppUpdater::parseLatestReleaseJson(const QByteA
 
         if (lower == QStringLiteral("sha256sums.txt") || lower == QStringLiteral("checksums.txt") || lower.endsWith(QStringLiteral(".sha256"))) {
             if (checksumsUrl.isEmpty()) checksumsUrl = url;
+            continue;
+        }
+        // pacman packages are distributed via the Pages repo, never as portable updates.
+        if (lower.endsWith(QStringLiteral(".pkg.tar.zst")) || lower.endsWith(QStringLiteral(".pkg.tar.xz"))) {
+            continue;
+        }
+        if (lower.contains(foreignArchNeedle)) {
             continue;
         }
         if ((lower.endsWith(QStringLiteral(".tar.gz")) || lower.endsWith(QStringLiteral(".tar.zst")) || lower.endsWith(QStringLiteral(".appimage")))

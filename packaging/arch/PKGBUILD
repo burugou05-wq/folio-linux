@@ -1,6 +1,6 @@
 # Maintainer: burugou05-wq <https://github.com/burugou05-wq>
 pkgname=folio-linux
-pkgver=1.1.10
+pkgver=1.1.11
 pkgrel=1
 pkgdesc="Native illustration and manga library for Linux (C++20 / Qt 6 / Material Design 3)"
 arch=('x86_64' 'aarch64')

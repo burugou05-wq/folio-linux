@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(FolioLinux VERSION 1.1.10 LANGUAGES C CXX)
+project(FolioLinux VERSION 1.1.11 LANGUAGES C CXX)
 
 if(COMMAND qt_policy)
     qt_policy(SET QTP0004 NEW)

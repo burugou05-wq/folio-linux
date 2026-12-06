@@ -1,6 +1,7 @@
 #include "ai/SemanticSearchEngine.hpp"
 #include "ai/OnnxVisualAnalyzer.hpp"
 
+#include <QHash>
 #include <QRegularExpression>
 #include <QSet>
 
@@ -337,9 +338,10 @@ QVector<ArtworkSearchResult> SemanticSearchEngine::aiSearch(
     const QMap<QString, double> expanded = expandTokens(query);
     const bool hasQueryVector = !queryEmbedding.isEmpty();
 
-    QMap<QString, double> clipSims;
+    QHash<QString, double> clipSims;
     double sumClip = 0.0;
     if (hasQueryVector) {
+        clipSims.reserve(artworks.size());
         for (const Artwork& art : artworks) {
             if (art.visualAnalysis.has_value()
                 && !art.visualAnalysis->featureVector.isEmpty()
@@ -419,8 +421,8 @@ QVector<ArtworkSearchResult> SemanticSearchEngine::aiSearch(
         }
 
         bool clipMatched = false;
-        if (clipSims.contains(art.id)) {
-            const double sim = clipSims[art.id];
+        if (const auto simIt = clipSims.constFind(art.id); simIt != clipSims.constEnd()) {
+            const double sim = simIt.value();
             const double relativeGain = sim - meanClip;
             if (relativeGain > 0.0 || sim >= 0.25) {
                 const double clipBoost = std::max(0.0, (sim - 0.22) * 5.0) + std::max(0.0, relativeGain * 10.0);

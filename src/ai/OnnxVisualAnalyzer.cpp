@@ -20,6 +20,32 @@ namespace folio {
 
 namespace {
 
+bool ortOk(const OrtApi* ort, OrtStatus* st) {
+    if (!st) return true;
+    ort->ReleaseStatus(st);
+    return false;
+}
+
+QVector<float> copyFloatOutput(const OrtApi* ort, OrtValue* outputTensor) {
+    QVector<float> result;
+    float* outData = nullptr;
+    if (!ortOk(ort, ort->GetTensorMutableData(outputTensor, reinterpret_cast<void**>(&outData))) || !outData) {
+        return result;
+    }
+    OrtTensorTypeAndShapeInfo* shapeInfo = nullptr;
+    if (!ortOk(ort, ort->GetTensorTypeAndShape(outputTensor, &shapeInfo)) || !shapeInfo) {
+        return result;
+    }
+    size_t elemCount = 0;
+    const bool countOk = ortOk(ort, ort->GetTensorShapeElementCount(shapeInfo, &elemCount));
+    ort->ReleaseTensorTypeAndShapeInfo(shapeInfo);
+    if (countOk && elemCount > 0 && elemCount <= 4096) {
+        result.resize(static_cast<int>(elemCount));
+        std::memcpy(result.data(), outData, elemCount * sizeof(float));
+    }
+    return result;
+}
+
 constexpr float kClipMean[3] = {0.48145466f, 0.4578275f, 0.40821073f};
 constexpr float kClipStd[3] = {0.26862954f, 0.26130258f, 0.27577711f};
 
@@ -230,10 +256,9 @@ bool OnnxVisualAnalyzer::ensureSessionsLoaded() {
     }
 #endif
 
-    auto check = [ort](OrtStatus* st) -> bool {
-        if (!st) return true;
-        ort->ReleaseStatus(st);
-        return false;
+    auto check = [ort](OrtStatus* st) -> bool { return ortOk(ort, st); };
+    auto freeName = [&](char* name) {
+        check(ort->AllocatorFree(m_impl->defaultAllocator, name));
     };
 
     if (!m_impl->env) {
@@ -255,9 +280,10 @@ bool OnnxVisualAnalyzer::ensureSessionsLoaded() {
         if (!check(ort->CreateSessionOptions(&m_impl->sessionOpts))) {
             return false;
         }
+        // Tuning failures are non-fatal: ORT falls back to its defaults.
         const int threads = qBound(1, QThread::idealThreadCount() / 2, 8);
-        ort->SetIntraOpNumThreads(m_impl->sessionOpts, threads);
-        ort->SetSessionGraphOptimizationLevel(m_impl->sessionOpts, ORT_ENABLE_ALL);
+        check(ort->SetIntraOpNumThreads(m_impl->sessionOpts, threads));
+        check(ort->SetSessionGraphOptimizationLevel(m_impl->sessionOpts, ORT_ENABLE_ALL));
     }
 
     const QByteArray visionPath = m_modelManager.visionModelPath().toUtf8();
@@ -271,11 +297,11 @@ bool OnnxVisualAnalyzer::ensureSessionsLoaded() {
         char* outName = nullptr;
         if (check(ort->SessionGetInputName(m_impl->visionSession, 0, m_impl->defaultAllocator, &inName)) && inName) {
             m_impl->visionInputName = QString::fromUtf8(inName);
-            ort->AllocatorFree(m_impl->defaultAllocator, inName);
+            freeName(inName);
         }
         if (check(ort->SessionGetOutputName(m_impl->visionSession, 0, m_impl->defaultAllocator, &outName)) && outName) {
             m_impl->visionOutputName = QString::fromUtf8(outName);
-            ort->AllocatorFree(m_impl->defaultAllocator, outName);
+            freeName(outName);
         }
     }
 
@@ -284,19 +310,21 @@ bool OnnxVisualAnalyzer::ensureSessionsLoaded() {
             return false;
         }
         size_t inCount = 0;
-        ort->SessionGetInputCount(m_impl->textSession, &inCount);
+        if (!check(ort->SessionGetInputCount(m_impl->textSession, &inCount))) {
+            inCount = 0;
+        }
         m_impl->textInputNames.clear();
         for (size_t i = 0; i < inCount; ++i) {
             char* name = nullptr;
             if (check(ort->SessionGetInputName(m_impl->textSession, i, m_impl->defaultAllocator, &name)) && name) {
                 m_impl->textInputNames.append(QString::fromUtf8(name));
-                ort->AllocatorFree(m_impl->defaultAllocator, name);
+                freeName(name);
             }
         }
         char* outName = nullptr;
         if (check(ort->SessionGetOutputName(m_impl->textSession, 0, m_impl->defaultAllocator, &outName)) && outName) {
             m_impl->textOutputName = QString::fromUtf8(outName);
-            ort->AllocatorFree(m_impl->defaultAllocator, outName);
+            freeName(outName);
         }
     }
 
@@ -348,20 +376,7 @@ QVector<float> OnnxVisualAnalyzer::runVisionInference(const QImage& image) {
         return {};
     }
 
-    float* outData = nullptr;
-    QVector<float> result;
-    if (!ort->GetTensorMutableData(outputTensor, reinterpret_cast<void**>(&outData)) && outData) {
-        OrtTensorTypeAndShapeInfo* shapeInfo = nullptr;
-        if (!ort->GetTensorTypeAndShape(outputTensor, &shapeInfo) && shapeInfo) {
-            size_t elemCount = 0;
-            ort->GetTensorShapeElementCount(shapeInfo, &elemCount);
-            ort->ReleaseTensorTypeAndShapeInfo(shapeInfo);
-            if (elemCount > 0 && elemCount <= 4096) {
-                result.resize(static_cast<int>(elemCount));
-                std::memcpy(result.data(), outData, elemCount * sizeof(float));
-            }
-        }
-    }
+    QVector<float> result = copyFloatOutput(ort, outputTensor);
     ort->ReleaseValue(outputTensor);
     return l2Normalize(result);
 }
@@ -460,20 +475,7 @@ QVector<float> OnnxVisualAnalyzer::runTextInference(const QString& lowerText) {
         return {};
     }
 
-    float* outData = nullptr;
-    QVector<float> result;
-    if (!ort->GetTensorMutableData(outputTensor, reinterpret_cast<void**>(&outData)) && outData) {
-        OrtTensorTypeAndShapeInfo* shapeInfo = nullptr;
-        if (!ort->GetTensorTypeAndShape(outputTensor, &shapeInfo) && shapeInfo) {
-            size_t elemCount = 0;
-            ort->GetTensorShapeElementCount(shapeInfo, &elemCount);
-            ort->ReleaseTensorTypeAndShapeInfo(shapeInfo);
-            if (elemCount > 0 && elemCount <= 4096) {
-                result.resize(static_cast<int>(elemCount));
-                std::memcpy(result.data(), outData, elemCount * sizeof(float));
-            }
-        }
-    }
+    QVector<float> result = copyFloatOutput(ort, outputTensor);
     ort->ReleaseValue(outputTensor);
     return l2Normalize(result);
 }

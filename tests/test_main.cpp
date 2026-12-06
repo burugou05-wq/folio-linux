@@ -671,6 +671,33 @@ void FolioTest::testAppUpdaterAndLibraryStore() {
     QCOMPARE(rel->packageFileName, QStringLiteral("folio-linux-1.2.0-linux-x86_64.tar.zst"));
     QCOMPARE(rel->expectedSha256, QStringLiteral("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"));
 
+    // pacman packages and foreign-arch assets must never be picked as portable updates
+    const QByteArray mixedJson = R"({
+      "tag_name": "v1.3.0",
+      "html_url": "https://github.com/burugou05-wq/folio-linux/releases/tag/v1.3.0",
+      "assets": [
+        {"name": "folio-linux-1.3.0-linux-x86_64.tar.zst", "size": 10, "browser_download_url": "https://example.com/portable-x86_64.tar.zst"},
+        {"name": "folio-linux-1.3.0-1-x86_64.pkg.tar.zst", "size": 20, "browser_download_url": "https://example.com/pkg-x86_64.pkg.tar.zst"},
+        {"name": "folio-linux-1.3.0-linux-aarch64.tar.zst", "size": 30, "browser_download_url": "https://example.com/portable-aarch64.tar.zst"}
+      ]
+    })";
+    const auto relX86 = AppUpdater::parseLatestReleaseJson(mixedJson, QStringLiteral("x86_64"));
+    QVERIFY(relX86.has_value());
+    QCOMPARE(relX86->packageFileName, QStringLiteral("folio-linux-1.3.0-linux-x86_64.tar.zst"));
+    const auto relArm = AppUpdater::parseLatestReleaseJson(mixedJson, QStringLiteral("arm64"));
+    QVERIFY(relArm.has_value());
+    QCOMPARE(relArm->packageFileName, QStringLiteral("folio-linux-1.3.0-linux-aarch64.tar.zst"));
+    const QByteArray pkgOnlyJson = R"({
+      "tag_name": "v1.3.0",
+      "html_url": "https://github.com/burugou05-wq/folio-linux/releases/tag/v1.3.0",
+      "assets": [
+        {"name": "folio-linux-1.3.0-1-x86_64.pkg.tar.zst", "size": 20, "browser_download_url": "https://example.com/pkg.pkg.tar.zst"}
+      ]
+    })";
+    const auto relPkgOnly = AppUpdater::parseLatestReleaseJson(pkgOnlyJson, QStringLiteral("x86_64"));
+    QVERIFY(relPkgOnly.has_value());
+    QVERIFY(relPkgOnly->packageFileName.isEmpty());
+
     // End-to-end LibraryStore test in isolated temp directory
     QTemporaryDir storeDir;
     QVERIFY(storeDir.isValid());
