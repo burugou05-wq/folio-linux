@@ -1,6 +1,6 @@
 # Maintainer: burugou05-wq <https://github.com/burugou05-wq>
 pkgname=folio-linux
-pkgver=1.1.11
+pkgver=1.1.12
 pkgrel=1
 pkgdesc="Native illustration and manga library for Linux (C++20 / Qt 6 / Material Design 3)"
 arch=('x86_64' 'aarch64')
@@ -30,7 +30,6 @@ makedepends=(
 optdepends=(
   'onnxruntime: on-device Japanese CLIP visual and semantic search inference'
   'qt6-avif-image-plugin: alternative Qt6 AVIF plugin (AUR)'
-  'ttf-material-symbols-variable: Material Symbols Rounded UI icon font'
 )
 provides=('folio-linux')
 conflicts=('folio-linux-bin' 'folio-linux-git')

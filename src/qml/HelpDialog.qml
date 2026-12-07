@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -5,6 +7,7 @@ import QtQuick.Layouts
 Dialog {
     id: root
     title: "Folio の使い方"
+    header: null
     modal: true
     anchors.centerIn: Overlay.overlay
     width: Math.min(parent ? parent.width - 48 : 740, 740)
@@ -21,8 +24,8 @@ Dialog {
             heading: "Folio for Linux について",
             items: [
                 {
-                    subtitle: "作品の保存場所",
-                    body: "取り込んだ画像ファイルとメタデータ（JSON）は `$XDG_DATA_HOME/Folio`（通常は `~/.local/share/Folio`）に整理して保存されます。元のファイルを移動・削除してもライブラリ内から消えません。"
+                    subtitle: "作品の保存場所とゴミ箱",
+                    body: "取り込んだ画像ファイルとメタデータ（JSON）は `$XDG_DATA_HOME/Folio`（通常は `~/.local/share/Folio`）に整理して保存されます。削除した作品は30日間ゴミ箱に保持され、いつでも復元できます。"
                 },
                 {
                     subtitle: "クロスプラットフォーム互換",
@@ -36,8 +39,8 @@ Dialog {
             heading: "画像とURLの取り込み",
             items: [
                 {
-                    subtitle: "ドラッグ＆ドロップ / ファイル・フォルダ選択",
-                    body: "ギャラリー画面に画像やフォルダをドロップすると、自然順（例: page_2 → page_10）に並び替えて取り込みダイアログが開きます。JPEG / PNG / WebP / GIF / AVIF / HEIC に対応しています。"
+                    subtitle: "ドラッグ＆ドロップ / 貼り付け (Ctrl+V)",
+                    body: "ギャラリー画面に画像やフォルダ、または X / pixiv の URL をドロップできます。作品カードの上にドロップするとその作品にページを追加します。クリップボードの画像や URL は `Ctrl+V` で直接取り込めます。"
                 },
                 {
                     subtitle: "X (Twitter) / pixiv リンク取り込み",
@@ -45,7 +48,7 @@ Dialog {
                 },
                 {
                     subtitle: "pixiv ログイン（R-18 / 限定公開）",
-                    body: "pixiv アカウント連携ダイアログ内のブラウザからログインするか、`PHPSESSID` を保存することでログイン必須の作品も取得できます。"
+                    body: "pixiv アカウント連携画面内のブラウザからログインするか、`PHPSESSID` を保存することでログイン必須の作品も取得できます。"
                 }
             ]
         },
@@ -55,8 +58,8 @@ Dialog {
             heading: "検索構文とオンデバイスAI",
             items: [
                 {
-                    subtitle: "テキスト検索",
-                    body: "タイトル、作者名、原作・シリーズ、キャラクター、タグ、メモ、色名（例: 青、パステル）を一括で検索できます。日本語の概念語（例: 夜空、着物、風景）による拡張検索にも対応します。"
+                    subtitle: "テキスト検索と項目指定（tag: / artist:）",
+                    body: "タイトル・作者・タグ・色名を一括検索できます。`tag:風景`、`artist:作者名`、`character:キャラ名`、`series:原作名`、`color:青` のような項目指定検索にも対応しています。"
                 },
                 {
                     subtitle: "AIビジュアル解析（ローカル処理）",
@@ -74,16 +77,16 @@ Dialog {
             heading: "イラスト・漫画ビューア",
             items: [
                 {
-                    subtitle: "単ページ / 縦スクロール切り替え",
-                    body: "複数ページ作品（漫画や差分集）は、単ページ表示と縦スクロール表示をワンクリックで切り替えられます。"
+                    subtitle: "単ページ / 見開き / 縦スクロール & 綴じ方向",
+                    body: "複数ページ作品は単ページ・見開き・縦スクロール表示を切り替えられます。見開きや単ページでは右綴じ（RTL）/ 左綴じ（LTR）も切り替え可能です。"
                 },
                 {
                     subtitle: "ズームとページ移動",
-                    body: "ダブルクリックまたは `Ctrl + マウスホイール` で拡大・縮小、ドラッグでパン移動ができます。等倍表示時は左右スワイプまたは矢印キーでページを送れます。"
+                    body: "ダブルクリックまたは `Ctrl + マウスホイール` でカーソル位置を基準に拡大・縮小、ドラッグでパン移動ができます。等倍表示時はマウスホイール・左右スワイプ・矢印キー・Space でページを送れます。"
                 },
                 {
                     subtitle: "ページ追記・並べ替え",
-                    body: "ビューア画面に直接画像ファイルをドロップすると末尾にページを追加できます。右インスペクタから表紙の変更やページ順序の入れ替えが可能です。"
+                    body: "ビューア画面に直接画像ファイルをドロップすると末尾にページを追加できます。右インスペクタからドラッグやボタンでページ順序や表紙を変更できます。"
                 }
             ]
         },
@@ -107,15 +110,19 @@ Dialog {
             icon: "keyboard",
             heading: "Linux デスクトップ ショートカット",
             items: [
-                { subtitle: "Ctrl + I", body: "ファイルを選択して作品を追加" },
+                { subtitle: "Ctrl + I / Ctrl + V", body: "ファイルを選択して追加 / クリップボードの画像やURLを取り込み" },
                 { subtitle: "Ctrl + Shift + L", body: "X / pixiv リンクから追加ダイアログを開く" },
-                { subtitle: "Ctrl + F", body: "検索バーにフォーカス" },
+                { subtitle: "Ctrl + F", body: "検索バーにフォーカス（ビューア内からも検索へ移動）" },
+                { subtitle: "Ctrl + Z", body: "直前の削除やメタデータ編集を元に戻す" },
                 { subtitle: "Ctrl + R / F5", body: "Google ドライブ同期を実行" },
+                { subtitle: "F1 / Ctrl + ?", body: "使い方とショートカット（この画面）を開く" },
+                { subtitle: "ギャラリー: 矢印 / Enter / Space / Delete", body: "選択移動 / 作品を開く / クイックプレビュー / 削除（Ctrl/Shift+クリックで複数選択）" },
+                { subtitle: "Ctrl + ホイール（ギャラリー）", body: "サムネイル表示サイズを変更" },
                 { subtitle: "Alt + ← / →", body: "閲覧履歴を戻る / 進む" },
-                { subtitle: "← / →（ビューア内）", body: "前のページ / 次のページへ移動" },
-                { subtitle: "Ctrl + + / - / 0", body: "画像の拡大 / 縮小 / 倍率リセット" },
-                { subtitle: "F", body: "フルスクリーン表示の切り替え" },
-                { subtitle: "Esc", body: "フルスクリーン解除、またはギャラリーへ戻る" }
+                { subtitle: "ビューア: ← → / Space / PageUp・Down / Home・End", body: "ページ移動（単ページではホイールでもページ送り可）" },
+                { subtitle: "ビューア: [ / ]", body: "前後の作品へ移動" },
+                { subtitle: "Ctrl + + / - / 0（または 0）", body: "画像の拡大 / 縮小 / 倍率リセット" },
+                { subtitle: "I / F / Esc", body: "インスペクタ切り替え / フルスクリーン切り替え / 解除・戻る" }
             ]
         }
     ]
@@ -133,7 +140,7 @@ Dialog {
         // Header
         Rectangle {
             Layout.fillWidth: true
-            height: 52
+            Layout.preferredHeight: 52
             color: "transparent"
 
             RowLayout {
@@ -149,24 +156,13 @@ Dialog {
                     Layout.fillWidth: true
                 }
 
-                Rectangle {
-                    width: 30
-                    height: 30
-                    radius: 15
-                    color: closeHelpMa.containsMouse ? FolioTheme.hoverOverlay : "transparent"
-                    MaterialIcon {
-                        anchors.centerIn: parent
-                        iconName: "close"
-                        iconSize: 18
-                        color: FolioTheme.onSurfaceVariant
-                    }
-                    MouseArea {
-                        id: closeHelpMa
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.accept()
-                    }
+                FolioIconButton {
+                    iconName: "close"
+                    iconSize: 18
+                    buttonSize: 30
+                    iconColor: FolioTheme.onSurfaceVariant
+                    toolTipText: "閉じる"
+                    onClicked: root.accept()
                 }
             }
 
@@ -192,17 +188,19 @@ Dialog {
                 color: FolioTheme.surfaceContainer
 
                 ListView {
+                    id: catList
                     anchors.fill: parent
                     anchors.margins: 8
                     spacing: 4
                     model: root.categories
                     delegate: Rectangle {
+                        id: catDelegate
                         required property var modelData
                         required property int index
-                        width: ListView.view.width
+                        width: catList.width
                         height: 38
                         radius: 8
-                        readonly property bool active: root.selectedCategory === index
+                        readonly property bool active: root.selectedCategory === catDelegate.index
                         color: active ? FolioTheme.primaryContainer : (catMa.containsMouse ? FolioTheme.hoverOverlay : "transparent")
 
                         RowLayout {
@@ -212,15 +210,15 @@ Dialog {
                             spacing: 10
 
                             MaterialIcon {
-                                iconName: modelData.icon
+                                iconName: catDelegate.modelData.icon
                                 iconSize: 17
-                                color: active ? FolioTheme.onPrimaryContainer : FolioTheme.onSurfaceVariant
+                                color: catDelegate.active ? FolioTheme.onPrimaryContainer : FolioTheme.onSurfaceVariant
                             }
                             Text {
-                                text: modelData.title
+                                text: catDelegate.modelData.title
                                 font.pixelSize: 13
-                                font.weight: active ? Font.Medium : Font.Normal
-                                color: active ? FolioTheme.onPrimaryContainer : FolioTheme.onSurface
+                                font.weight: catDelegate.active ? Font.Medium : Font.Normal
+                                color: catDelegate.active ? FolioTheme.onPrimaryContainer : FolioTheme.onSurface
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
                             }
@@ -231,7 +229,7 @@ Dialog {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: root.selectedCategory = index
+                            onClicked: root.selectedCategory = catDelegate.index
                         }
                     }
                 }
@@ -275,9 +273,10 @@ Dialog {
                     Repeater {
                         model: helpContentCol.currentCat.items
                         delegate: Rectangle {
+                            id: helpCard
                             required property var modelData
                             Layout.fillWidth: true
-                            implicitHeight: itemInnerCol.implicitHeight + 24
+                            Layout.preferredHeight: itemInnerCol.implicitHeight + 24
                             radius: 10
                             color: FolioTheme.surfaceContainerLowest
                             border.width: 1
@@ -290,13 +289,13 @@ Dialog {
                                 spacing: 4
 
                                 Text {
-                                    text: modelData.subtitle
+                                    text: helpCard.modelData.subtitle
                                     font.pixelSize: 13
                                     font.weight: Font.Medium
                                     color: FolioTheme.onSurface
                                 }
                                 Text {
-                                    text: modelData.body
+                                    text: helpCard.modelData.body
                                     font.pixelSize: 12
                                     color: FolioTheme.onSurfaceVariant
                                     wrapMode: Text.WordWrap

@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -5,6 +7,7 @@ import QtQuick.Layouts
 Dialog {
     id: root
     title: "Google ドライブ同期"
+    header: null
     modal: true
     anchors.centerIn: Overlay.overlay
     width: Math.min(parent ? parent.width - 48 : 560, 560)
@@ -32,7 +35,7 @@ Dialog {
         // Header
         Rectangle {
             Layout.fillWidth: true
-            height: 52
+            Layout.preferredHeight: 52
             color: "transparent"
 
             RowLayout {
@@ -48,24 +51,13 @@ Dialog {
                     Layout.fillWidth: true
                 }
 
-                Rectangle {
-                    width: 30
-                    height: 30
-                    radius: 15
-                    color: closeSyncMa.containsMouse ? FolioTheme.hoverOverlay : "transparent"
-                    MaterialIcon {
-                        anchors.centerIn: parent
-                        iconName: "close"
-                        iconSize: 18
-                        color: FolioTheme.onSurfaceVariant
-                    }
-                    MouseArea {
-                        id: closeSyncMa
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.accept()
-                    }
+                FolioIconButton {
+                    iconName: "close"
+                    iconSize: 18
+                    buttonSize: 30
+                    iconColor: FolioTheme.onSurfaceVariant
+                    toolTipText: "閉じる"
+                    onClicked: root.accept()
                 }
             }
 
@@ -106,7 +98,7 @@ Dialog {
                 // Account card
                 Rectangle {
                     Layout.fillWidth: true
-                    implicitHeight: acctRow.implicitHeight + 24
+                    Layout.preferredHeight: acctRow.implicitHeight + 24
                     radius: 10
                     color: FolioTheme.surfaceContainerLowest
                     border.width: 1
@@ -119,8 +111,8 @@ Dialog {
                         spacing: 12
 
                         Rectangle {
-                            width: 38
-                            height: 38
+                            Layout.preferredWidth: 38
+                            Layout.preferredHeight: 38
                             radius: 19
                             color: FolioTheme.surfaceContainerHigh
                             MaterialIcon {
@@ -173,7 +165,7 @@ Dialog {
                 Rectangle {
                     visible: libraryStore.authService.signedIn
                     Layout.fillWidth: true
-                    implicitHeight: syncInfoCol.implicitHeight + 24
+                    Layout.preferredHeight: syncInfoCol.implicitHeight + 24
                     radius: 10
                     color: FolioTheme.surfaceContainerLowest
                     border.width: 1
@@ -209,7 +201,7 @@ Dialog {
 
                         Rectangle {
                             Layout.fillWidth: true
-                            height: 1
+                            Layout.preferredHeight: 1
                             color: FolioTheme.outlineVariant
                         }
 
@@ -278,7 +270,7 @@ Dialog {
                 // OAuth Client Config Toggle & Fields
                 Rectangle {
                     Layout.fillWidth: true
-                    implicitHeight: oauthCol.implicitHeight + 20
+                    Layout.preferredHeight: oauthCol.implicitHeight + 20
                     radius: 10
                     color: FolioTheme.surfaceContainer
                     border.width: 1
@@ -333,8 +325,8 @@ Dialog {
                                 background: Rectangle {
                                     radius: 8
                                     color: FolioTheme.surfaceContainerLowest
-                                    border.width: parent.activeFocus ? 1.5 : 1
-                                    border.color: parent.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
+                                    border.width: clientIdField.activeFocus ? 1.5 : 1
+                                    border.color: clientIdField.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
                                 }
                             }
 
@@ -348,8 +340,8 @@ Dialog {
                                 background: Rectangle {
                                     radius: 8
                                     color: FolioTheme.surfaceContainerLowest
-                                    border.width: parent.activeFocus ? 1.5 : 1
-                                    border.color: parent.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
+                                    border.width: clientSecretField.activeFocus ? 1.5 : 1
+                                    border.color: clientSecretField.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
                                 }
                             }
 
@@ -372,6 +364,7 @@ Dialog {
                                     onClicked: {
                                         libraryStore.authService.clientID = clientIdField.text
                                         libraryStore.authService.clientSecret = clientSecretField.text
+                                        libraryStore.notifyToast("Google OAuth 設定を保存しました", false)
                                     }
                                 }
                             }
@@ -384,7 +377,7 @@ Dialog {
         // Footer
         Rectangle {
             Layout.fillWidth: true
-            height: 54
+            Layout.preferredHeight: 54
             color: FolioTheme.surfaceContainer
 
             Rectangle {

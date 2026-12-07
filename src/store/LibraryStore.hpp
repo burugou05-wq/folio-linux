@@ -8,6 +8,7 @@
 #include "network/XMediaDownloader.hpp"
 #include "storage/LibraryStorage.hpp"
 #include "store/ArtworkListModel.hpp"
+#include "store/ArtworkPageListModel.hpp"
 
 #include <QMap>
 #include <QObject>
@@ -17,6 +18,7 @@
 #include <QVariantMap>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 
 namespace folio {
@@ -31,34 +33,67 @@ struct NavigationSnapshot {
     bool operator==(const NavigationSnapshot& other) const = default;
 };
 
+struct UndoEntry {
+    enum class Kind {
+        MetadataSnapshot,
+        RestoreArtworkFromTrash,
+        RestoreRemovedPage,
+        BatchAction
+    };
+
+    Kind kind = Kind::MetadataSnapshot;
+    QString description;
+
+    // For MetadataSnapshot
+    QString artworkId;
+    Artwork previousArtwork;
+    int previousPageIndex = 0;
+
+    // For RestoreArtworkFromTrash
+    int previousListIndex = 0;
+
+    // For RestoreRemovedPage
+    ArtworkPage removedPage;
+    int removedPageIndex = 0;
+    QString stagedPagePath;
+
+    // For BatchAction
+    QVector<QPair<int, Artwork>> batchSnapshots;
+    QStringList batchTrashedIds;
+};
+
 class LibraryStore : public QObject {
     Q_OBJECT
 
     Q_PROPERTY(ArtworkListModel* filteredModel READ filteredModel CONSTANT)
+    Q_PROPERTY(ArtworkPageListModel* selectedPagesModel READ selectedPagesModel CONSTANT)
     Q_PROPERTY(GoogleAuthService* authService READ authService CONSTANT)
     Q_PROPERTY(PixivAuthService* pixivAuthService READ pixivAuthService CONSTANT)
 
     Q_PROPERTY(int totalArtworkCount READ totalArtworkCount NOTIFY libraryChanged)
     Q_PROPERTY(int filteredArtworkCount READ filteredArtworkCount NOTIFY filteredChanged)
-    Q_PROPERTY(int favoritesCount READ favoritesCount NOTIFY libraryChanged)
-    Q_PROPERTY(int originalCount READ originalCount NOTIFY libraryChanged)
-    Q_PROPERTY(int derivativeCount READ derivativeCount NOTIFY libraryChanged)
-    Q_PROPERTY(int multiPageCount READ multiPageCount NOTIFY libraryChanged)
+    Q_PROPERTY(int favoritesCount READ favoritesCount NOTIFY countsChanged)
+    Q_PROPERTY(int originalCount READ originalCount NOTIFY countsChanged)
+    Q_PROPERTY(int derivativeCount READ derivativeCount NOTIFY countsChanged)
+    Q_PROPERTY(int multiPageCount READ multiPageCount NOTIFY countsChanged)
+    Q_PROPERTY(int trashCount READ trashCount NOTIFY trashChanged)
+    Q_PROPERTY(QVariantList trashedArtworks READ trashedArtworksVariant NOTIFY trashChanged)
 
-    Q_PROPERTY(QVariantList allSeries READ allSeriesVariant NOTIFY libraryChanged)
-    Q_PROPERTY(QVariantList allCharacters READ allCharactersVariant NOTIFY libraryChanged)
-    Q_PROPERTY(QVariantList allArtists READ allArtistsVariant NOTIFY libraryChanged)
-    Q_PROPERTY(QVariantList allTags READ allTagsVariant NOTIFY libraryChanged)
+    Q_PROPERTY(QVariantList allSeries READ allSeriesVariant NOTIFY seriesListChanged)
+    Q_PROPERTY(QVariantList allCharacters READ allCharactersVariant NOTIFY charactersListChanged)
+    Q_PROPERTY(QVariantList allArtists READ allArtistsVariant NOTIFY artistsListChanged)
+    Q_PROPERTY(QVariantList allTags READ allTagsVariant NOTIFY tagsListChanged)
 
     Q_PROPERTY(QString selectedFilterType READ selectedFilterType NOTIFY navigationChanged)
     Q_PROPERTY(QString selectedFilterValue READ selectedFilterValue NOTIFY navigationChanged)
     Q_PROPERTY(QString navigationTitle READ navigationTitle NOTIFY navigationChanged)
     Q_PROPERTY(QString navigationSubtitle READ navigationSubtitle NOTIFY navigationChanged)
-    Q_PROPERTY(QString filterContextKey READ filterContextKey NOTIFY filteredChanged)
+    Q_PROPERTY(QString filterContextKey READ filterContextKey NOTIFY filterContextChanged)
 
     Q_PROPERTY(QString selectedMediaKindFilter READ selectedMediaKindFilterStr WRITE setSelectedMediaKindFilterStr NOTIFY navigationChanged)
     Q_PROPERTY(QString searchText READ searchText WRITE setSearchText NOTIFY navigationChanged)
     Q_PROPERTY(QString sortOrder READ sortOrderStr WRITE setSortOrderStr NOTIFY navigationChanged)
+    Q_PROPERTY(bool isSearchOrSimilarityActive READ isSearchOrSimilarityActive NOTIFY navigationChanged)
     Q_PROPERTY(QString selectedArtworkId READ selectedArtworkId NOTIFY navigationChanged)
     Q_PROPERTY(bool hasSelectedArtwork READ hasSelectedArtwork NOTIFY navigationChanged)
     Q_PROPERTY(QString similarityAnchorId READ similarityAnchorId NOTIFY navigationChanged)
@@ -66,6 +101,8 @@ class LibraryStore : public QObject {
 
     Q_PROPERTY(bool canGoBack READ canGoBack NOTIFY navigationChanged)
     Q_PROPERTY(bool canGoForward READ canGoForward NOTIFY navigationChanged)
+    Q_PROPERTY(bool canGoPrevArtwork READ canGoPrevArtwork NOTIFY navigationChanged)
+    Q_PROPERTY(bool canGoNextArtwork READ canGoNextArtwork NOTIFY navigationChanged)
 
     // Selected artwork inspector properties
     Q_PROPERTY(QVariantMap selectedArtwork READ selectedArtworkMap NOTIFY selectedArtworkChanged)
@@ -74,20 +111,31 @@ class LibraryStore : public QObject {
 
     // Viewer session state (persisted layout & inspector)
     Q_PROPERTY(QString viewerLayoutMode READ viewerLayoutModeStr WRITE setViewerLayoutModeStr NOTIFY viewerSessionChanged)
+    Q_PROPERTY(QString viewerReadingDirection READ viewerReadingDirectionStr WRITE setViewerReadingDirectionStr NOTIFY viewerSessionChanged)
     Q_PROPERTY(int currentPageIndex READ currentPageIndex WRITE setCurrentPageIndex NOTIFY viewerSessionChanged)
     Q_PROPERTY(double zoomScale READ zoomScale WRITE setZoomScale NOTIFY viewerSessionChanged)
     Q_PROPERTY(bool inspectorVisible READ inspectorVisible WRITE setInspectorVisible NOTIFY viewerSessionChanged)
     Q_PROPERTY(bool fullScreenPresentation READ fullScreenPresentation WRITE setFullScreenPresentation NOTIFY viewerSessionChanged)
 
-    // Persistent UI settings
+    // Persistent UI settings & window state
     Q_PROPERTY(QString themePreference READ themePreference WRITE setThemePreference NOTIFY uiSettingsChanged)
     Q_PROPERTY(double thumbnailSize READ thumbnailSize WRITE setThumbnailSize NOTIFY uiSettingsChanged)
+    Q_PROPERTY(double sidebarWidth READ sidebarWidth WRITE setSidebarWidth NOTIFY uiSettingsChanged)
+    Q_PROPERTY(int savedWindowX READ savedWindowX CONSTANT)
+    Q_PROPERTY(int savedWindowY READ savedWindowY CONSTANT)
+    Q_PROPERTY(int savedWindowWidth READ savedWindowWidth CONSTANT)
+    Q_PROPERTY(int savedWindowHeight READ savedWindowHeight CONSTANT)
+    Q_PROPERTY(bool savedWindowMaximized READ savedWindowMaximized CONSTANT)
     Q_PROPERTY(bool sidebarLibraryExpanded READ sidebarLibraryExpanded WRITE setSidebarLibraryExpanded NOTIFY uiSettingsChanged)
     Q_PROPERTY(bool sidebarKindExpanded READ sidebarKindExpanded WRITE setSidebarKindExpanded NOTIFY uiSettingsChanged)
     Q_PROPERTY(bool sidebarSeriesExpanded READ sidebarSeriesExpanded WRITE setSidebarSeriesExpanded NOTIFY uiSettingsChanged)
     Q_PROPERTY(bool sidebarCharactersExpanded READ sidebarCharactersExpanded WRITE setSidebarCharactersExpanded NOTIFY uiSettingsChanged)
     Q_PROPERTY(bool sidebarArtistsExpanded READ sidebarArtistsExpanded WRITE setSidebarArtistsExpanded NOTIFY uiSettingsChanged)
     Q_PROPERTY(bool sidebarTagsExpanded READ sidebarTagsExpanded WRITE setSidebarTagsExpanded NOTIFY uiSettingsChanged)
+
+    // Undo state
+    Q_PROPERTY(bool canUndo READ canUndo NOTIFY undoStateChanged)
+    Q_PROPERTY(QString undoDescription READ undoDescription NOTIFY undoStateChanged)
 
     // Pending import state
     Q_PROPERTY(QStringList pendingImportPaths READ pendingImportPaths NOTIFY pendingImportChanged)
@@ -131,20 +179,23 @@ public:
     ~LibraryStore() override;
 
     ArtworkListModel* filteredModel() { return &m_filteredModel; }
+    ArtworkPageListModel* selectedPagesModel() { return &m_selectedPagesModel; }
     GoogleAuthService* authService() { return &m_authService; }
     PixivAuthService* pixivAuthService() { return &m_pixivAuthService; }
 
     int totalArtworkCount() const { return static_cast<int>(m_artworks.size()); }
     int filteredArtworkCount() const { return m_filteredModel.rowCount(); }
-    int favoritesCount() const;
-    int originalCount() const;
-    int derivativeCount() const;
-    int multiPageCount() const;
+    int favoritesCount() const { return m_favoritesCount; }
+    int originalCount() const { return m_originalCount; }
+    int derivativeCount() const { return m_derivativeCount; }
+    int multiPageCount() const { return m_multiPageCount; }
+    int trashCount() const { return static_cast<int>(m_trashedArtworks.size()); }
+    QVariantList trashedArtworksVariant() const;
 
-    QVariantList allSeriesVariant() const;
-    QVariantList allCharactersVariant() const;
-    QVariantList allArtistsVariant() const;
-    QVariantList allTagsVariant() const;
+    QVariantList allSeriesVariant() const { return m_cachedSeriesVariant; }
+    QVariantList allCharactersVariant() const { return m_cachedCharactersVariant; }
+    QVariantList allArtistsVariant() const { return m_cachedArtistsVariant; }
+    QVariantList allTagsVariant() const { return m_cachedTagsVariant; }
 
     QString selectedFilterType() const;
     QString selectedFilterValue() const { return m_selectedFilter.value; }
@@ -160,6 +211,7 @@ public:
 
     QString sortOrderStr() const { return sortOrderToString(m_sortOrder); }
     void setSortOrderStr(const QString& raw);
+    bool isSearchOrSimilarityActive() const { return !m_searchText.trimmed().isEmpty() || !m_similarityAnchorId.isEmpty(); }
 
     QString selectedArtworkId() const { return m_selectedArtworkId; }
     bool hasSelectedArtwork() const { return findArtworkIndex(m_selectedArtworkId) >= 0; }
@@ -168,6 +220,8 @@ public:
 
     bool canGoBack() const { return !m_backStack.isEmpty(); }
     bool canGoForward() const { return !m_forwardStack.isEmpty(); }
+    bool canGoPrevArtwork() const;
+    bool canGoNextArtwork() const;
 
     QVariantMap selectedArtworkMap() const;
     QVariantList selectedArtworkPagesVariant() const;
@@ -175,6 +229,8 @@ public:
 
     QString viewerLayoutModeStr() const { return viewerLayoutToString(m_viewerLayoutMode); }
     void setViewerLayoutModeStr(const QString& raw);
+    QString viewerReadingDirectionStr() const { return readingDirectionToString(m_viewerReadingDirection); }
+    void setViewerReadingDirectionStr(const QString& raw);
     int currentPageIndex() const { return m_currentPageIndex; }
     void setCurrentPageIndex(int idx);
     double zoomScale() const { return m_zoomScale; }
@@ -188,6 +244,15 @@ public:
     void setThemePreference(const QString& pref);
     double thumbnailSize() const { return m_thumbnailSize; }
     void setThumbnailSize(double sz);
+    double sidebarWidth() const { return m_sidebarWidth; }
+    void setSidebarWidth(double w);
+
+    int savedWindowX() const { return m_savedWindowX; }
+    int savedWindowY() const { return m_savedWindowY; }
+    int savedWindowWidth() const { return m_savedWindowWidth; }
+    int savedWindowHeight() const { return m_savedWindowHeight; }
+    bool savedWindowMaximized() const { return m_savedWindowMaximized; }
+    Q_INVOKABLE void saveWindowState(int x, int y, int width, int height, bool maximized);
 
     bool sidebarLibraryExpanded() const { return m_sidebarLibraryExpanded; }
     void setSidebarLibraryExpanded(bool v);
@@ -201,6 +266,9 @@ public:
     void setSidebarArtistsExpanded(bool v);
     bool sidebarTagsExpanded() const { return m_sidebarTagsExpanded; }
     void setSidebarTagsExpanded(bool v);
+
+    bool canUndo() const { return !m_undoStack.isEmpty(); }
+    QString undoDescription() const { return m_undoStack.isEmpty() ? QString() : m_undoStack.last().description; }
 
     QStringList pendingImportPaths() const { return m_pendingImportPaths; }
     QString pendingImportTitle() const { return m_pendingImportTitle; }
@@ -239,6 +307,7 @@ public:
     // Navigation & Viewer actions
     Q_INVOKABLE void openArtwork(const QString& artworkId);
     Q_INVOKABLE void closeArtwork();
+    Q_INVOKABLE void openAdjacentArtwork(int delta);
     Q_INVOKABLE void navigateToFilter(const QString& filterType, const QString& value = {});
     Q_INVOKABLE void goBack();
     Q_INVOKABLE void goForward();
@@ -246,6 +315,7 @@ public:
     Q_INVOKABLE void clearSimilaritySearch();
 
     Q_INVOKABLE void jumpToPage(int index);
+    Q_INVOKABLE void syncCurrentPageFromScroll(int index);
     Q_INVOKABLE void zoomIn();
     Q_INVOKABLE void zoomOut();
     Q_INVOKABLE void resetZoom();
@@ -270,11 +340,15 @@ public:
         const QString& note);
 
     Q_INVOKABLE void updateSelectedTitle(const QString& title);
+    Q_INVOKABLE void updateArtworkTitle(const QString& artworkId, const QString& title);
     Q_INVOKABLE void updateSelectedArtist(const QString& artist);
+    Q_INVOKABLE void updateArtworkArtist(const QString& artworkId, const QString& artist);
     Q_INVOKABLE void updateSelectedMediaKind(const QString& mediaKind);
     Q_INVOKABLE void updateSelectedWorkKind(const QString& workKind);
     Q_INVOKABLE void updateSelectedSourceSeries(const QString& series);
+    Q_INVOKABLE void updateArtworkSourceSeries(const QString& artworkId, const QString& series);
     Q_INVOKABLE void updateSelectedNote(const QString& note);
+    Q_INVOKABLE void updateArtworkNote(const QString& artworkId, const QString& note);
     Q_INVOKABLE void toggleFavorite(const QString& artworkId);
     Q_INVOKABLE void addTagToSelected(const QString& tag);
     Q_INVOKABLE void removeTagFromSelected(const QString& tag);
@@ -288,8 +362,30 @@ public:
     Q_INVOKABLE void removeSelectedPage(const QString& pageId);
     Q_INVOKABLE void deleteArtwork(const QString& artworkId);
 
-    // Import & Drop & X/pixiv flows
+    // Batch actions
+    Q_INVOKABLE void batchSetFavorite(const QStringList& artworkIds, bool favorite);
+    Q_INVOKABLE void batchEditMetadata(
+        const QStringList& artworkIds,
+        const QString& artist, bool applyArtist,
+        const QString& workKind, bool applyWorkKind,
+        const QString& mediaKind, bool applyMediaKind,
+        const QString& sourceSeries, bool applySeries,
+        const QStringList& addTags,
+        const QStringList& addCharacters);
+    Q_INVOKABLE void batchDeleteArtworks(const QStringList& artworkIds);
+
+    // Undo & Trash
+    Q_INVOKABLE bool undo();
+    Q_INVOKABLE void restoreFromTrash(const QString& artworkId);
+    Q_INVOKABLE void permanentlyDeleteFromTrash(const QString& artworkId);
+    Q_INVOKABLE void emptyTrash();
+    Q_INVOKABLE void notifyToast(const QString& message, bool canUndoAction = false);
+
+    // Import & Drop & Clipboard & X/pixiv flows
     Q_INVOKABLE bool prepareImportFromUrls(const QList<QUrl>& urls);
+    Q_INVOKABLE bool appendPendingImportFromUrls(const QList<QUrl>& urls);
+    Q_INVOKABLE QString handleDroppedUrls(const QList<QUrl>& urls, const QString& dropText = {});
+    Q_INVOKABLE QString importFromClipboard();
     Q_INVOKABLE void clearPendingImport();
     Q_INVOKABLE void removePendingImportAt(int index);
     Q_INVOKABLE void movePendingImport(int index, int direction);
@@ -302,6 +398,7 @@ public:
     // Suggestions
     Q_INVOKABLE QStringList suggestSingleValue(const QString& kind, const QString& query, const QString& currentValue) const;
     Q_INVOKABLE QStringList suggestTokenItems(const QString& kind, const QString& rawInput, const QStringList& exclude) const;
+    Q_INVOKABLE QStringList suggestSearchTerms(const QString& query) const;
     Q_INVOKABLE QString extractActiveQuery(const QString& rawInput) const;
     Q_INVOKABLE QString stripActiveQuery(const QString& rawInput) const;
 
@@ -322,19 +419,30 @@ public:
 
     // Direct C++ accessors for tests
     const QVector<Artwork>& artworks() const { return m_artworks; }
+    const QVector<TrashedArtwork>& trashedArtworks() const { return m_trashedArtworks; }
     const LibraryStorage& storage() const { return m_storage; }
 
 signals:
     void libraryChanged();
+    void countsChanged();
+    void seriesListChanged();
+    void charactersListChanged();
+    void artistsListChanged();
+    void tagsListChanged();
+    void trashChanged();
     void filteredChanged();
+    void filterContextChanged();
     void navigationChanged();
     void selectedArtworkChanged();
     void viewerSessionChanged();
     void uiSettingsChanged();
+    void undoStateChanged();
+    void toastRequested(const QString& message, bool canUndoAction);
     void pendingImportChanged();
     void linkDownloadChanged();
     void queuedImportReady();
     void openImportDialogRequested();
+    void openXLinkWithUrlRequested(const QString& url);
     void openSyncDialogRequested();
     void linkQuickAddFinished();
     void indexingChanged();
@@ -349,9 +457,25 @@ private:
     OnnxVisualAnalyzer m_visualAnalyzer;
     SemanticSearchEngine m_searchEngine;
     ArtworkListModel m_filteredModel;
+    ArtworkPageListModel m_selectedPagesModel;
 
     QVector<Artwork> m_artworks;
+    QVector<TrashedArtwork> m_trashedArtworks;
     SyncState m_syncState;
+
+    // Cached metadata counts & lists
+    int m_favoritesCount = 0;
+    int m_originalCount = 0;
+    int m_derivativeCount = 0;
+    int m_multiPageCount = 0;
+    QVector<CountedItem> m_cachedSeries;
+    QVector<CountedItem> m_cachedCharacters;
+    QVector<CountedItem> m_cachedArtists;
+    QVector<CountedItem> m_cachedTags;
+    QVariantList m_cachedSeriesVariant;
+    QVariantList m_cachedCharactersVariant;
+    QVariantList m_cachedArtistsVariant;
+    QVariantList m_cachedTagsVariant;
 
     SidebarFilter m_selectedFilter;
     MediaKindFilter m_selectedMediaKindFilter = MediaKindFilter::All;
@@ -359,12 +483,17 @@ private:
     SortOrder m_sortOrder = SortOrder::Newest;
     QString m_selectedArtworkId;
     QString m_similarityAnchorId;
+    QString m_lastFilterContextKey;
 
     QVector<NavigationSnapshot> m_backStack;
     QVector<NavigationSnapshot> m_forwardStack;
     QMap<QString, double> m_savedGridOffsets;
 
+    QVector<UndoEntry> m_undoStack;
+    bool m_isUndoing = false;
+
     ViewerLayoutMode m_viewerLayoutMode = ViewerLayoutMode::SinglePage;
+    ReadingDirection m_viewerReadingDirection = ReadingDirection::Ltr;
     int m_currentPageIndex = 0;
     double m_zoomScale = 1.0;
     bool m_inspectorVisible = true;
@@ -372,6 +501,12 @@ private:
 
     QString m_themePreference = QStringLiteral("system");
     double m_thumbnailSize = 210.0;
+    double m_sidebarWidth = 244.0;
+    int m_savedWindowX = -1;
+    int m_savedWindowY = -1;
+    int m_savedWindowWidth = 1320;
+    int m_savedWindowHeight = 840;
+    bool m_savedWindowMaximized = false;
     bool m_sidebarLibraryExpanded = true;
     bool m_sidebarKindExpanded = true;
     bool m_sidebarSeriesExpanded = true;
@@ -414,16 +549,24 @@ private:
 
     void loadLibrary();
     void saveLibrary(bool triggerAutoSync = true);
+    void loadTrashAndPurgeExpired();
+    void saveTrash();
+    void rebuildMetadataCache();
+    void syncSelectedPagesModel();
     void loadUiSettings();
     void saveUiSettings() const;
     void refreshFilteredResults();
+    void checkAndEmitFilterContextChanged();
 
     int findArtworkIndex(const QString& artworkId) const;
     QVector<CountedItem> countedStrings(const QVector<QStringList>& groups) const;
-    QVector<CountedItem> allSeriesList() const;
-    QVector<CountedItem> allCharactersList() const;
-    QVector<CountedItem> allArtistsList() const;
-    QVector<CountedItem> allTagsList() const;
+    QVector<CountedItem> computeSeriesList() const;
+    QVector<CountedItem> computeCharactersList() const;
+    QVector<CountedItem> computeArtistsList() const;
+    QVector<CountedItem> computeTagsList() const;
+
+    void pushUndo(UndoEntry entry);
+    void clearUndoStack();
 
     NavigationSnapshot currentSnapshot() const;
     void performNavigation(const std::function<void()>& mutate);

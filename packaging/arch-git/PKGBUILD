@@ -30,7 +30,6 @@ makedepends=(
 optdepends=(
   'onnxruntime: on-device Japanese CLIP visual and semantic search inference'
   'qt6-avif-image-plugin: alternative Qt6 AVIF plugin (AUR)'
-  'ttf-material-symbols-variable: Material Symbols Rounded UI icon font'
 )
 provides=('folio-linux')
 conflicts=('folio-linux' 'folio-linux-bin')

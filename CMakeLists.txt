@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(FolioLinux VERSION 1.1.11 LANGUAGES C CXX)
+project(FolioLinux VERSION 1.1.12 LANGUAGES C CXX)
 
 if(COMMAND qt_policy)
     qt_policy(SET QTP0004 NEW)
@@ -103,6 +103,8 @@ set(FOLIO_CORE_SOURCES
 
     src/store/ArtworkListModel.hpp
     src/store/ArtworkListModel.cpp
+    src/store/ArtworkPageListModel.hpp
+    src/store/ArtworkPageListModel.cpp
     src/store/LibraryStore.hpp
     src/store/LibraryStore.cpp
 
@@ -185,6 +187,10 @@ qt_add_executable(folio-linux
 
 set(FOLIO_QML_FILES
     src/qml/MaterialIcon.qml
+    src/qml/FolioIconButton.qml
+    src/qml/FolioPillButton.qml
+    src/qml/BatchEditDialog.qml
+    src/qml/FolioConfirmDialog.qml
     src/qml/MainWindow.qml
     src/qml/SidebarPane.qml
     src/qml/GalleryGridView.qml
@@ -255,4 +261,19 @@ if(FOLIO_BUILD_TESTS)
     )
     target_link_libraries(folio-tests PRIVATE FolioCore Qt6::Test)
     add_test(NAME folio-tests COMMAND folio-tests)
+
+    # Scripted offscreen UI smoke test: fails on any QML runtime warning
+    set(FOLIO_SMOKE_HOME "${CMAKE_CURRENT_BINARY_DIR}/ui-smoke-home")
+    add_test(NAME folio-ui-smoke
+        COMMAND ${CMAKE_COMMAND} -E env
+            "FOLIO_UI_SMOKE_TEST=1"
+            "QT_QPA_PLATFORM=offscreen"
+            "XDG_DATA_HOME=${FOLIO_SMOKE_HOME}/data"
+            "XDG_CONFIG_HOME=${FOLIO_SMOKE_HOME}/config"
+            "XDG_CACHE_HOME=${FOLIO_SMOKE_HOME}/cache"
+            $<TARGET_FILE:folio-linux>)
+    set_tests_properties(folio-ui-smoke PROPERTIES TIMEOUT 60)
+    set_property(TEST folio-ui-smoke APPEND PROPERTY FIXTURES_REQUIRED folio-ui-smoke-clean)
+    add_test(NAME folio-ui-smoke-clean COMMAND ${CMAKE_COMMAND} -E rm -rf "${FOLIO_SMOKE_HOME}")
+    set_tests_properties(folio-ui-smoke-clean PROPERTIES FIXTURES_SETUP folio-ui-smoke-clean)
 endif()

@@ -11,10 +11,14 @@
 #include <QClipboard>
 #include <QDesktopServices>
 #include <QDir>
+#include <QDirIterator>
 #include <QFileInfo>
+#include <QImage>
 #include <QMetaObject>
+#include <QMimeData>
 #include <QPointer>
 #include <QSettings>
+#include <QTemporaryDir>
 #include <QThread>
 
 #include <algorithm>
@@ -25,6 +29,20 @@ namespace {
 
 QString localSettingsOrg() { return QStringLiteral("io.github.burugou05"); }
 QString localSettingsApp() { return QStringLiteral("Folio"); }
+constexpr int TrashRetentionDays = 30;
+constexpr int MaxUndoEntries = 50;
+
+QVariantList toVariantList(const QVector<CountedItem>& items) {
+    QVariantList list;
+    list.reserve(items.size());
+    for (const auto& item : items) {
+        list.append(QVariantMap{
+            {QStringLiteral("name"), item.name},
+            {QStringLiteral("count"), item.count}
+        });
+    }
+    return list;
+}
 
 } // namespace
 
@@ -54,14 +72,27 @@ LibraryStore::~LibraryStore() {
     if (m_linkCancelFlag) m_linkCancelFlag->store(true);
     if (m_indexCancelFlag) m_indexCancelFlag->store(true);
     if (m_modelDownloadCancelFlag) m_modelDownloadCancelFlag->store(true);
+    if (!m_pendingStagingDirectory.isEmpty()) {
+        QDir(m_pendingStagingDirectory).removeRecursively();
+    }
 }
 
 void LibraryStore::loadUiSettings() {
     QSettings s(localSettingsOrg(), localSettingsApp());
     m_themePreference = s.value(QStringLiteral("ui/themePreference"), QStringLiteral("system")).toString();
     m_thumbnailSize = qBound(140.0, s.value(QStringLiteral("gallery/thumbnailSize"), 210.0).toDouble(), 320.0);
+    m_sidebarWidth = qBound(200.0, s.value(QStringLiteral("ui/sidebarWidth"), 244.0).toDouble(), 360.0);
+
+    m_savedWindowX = s.value(QStringLiteral("window/x"), -1).toInt();
+    m_savedWindowY = s.value(QStringLiteral("window/y"), -1).toInt();
+    m_savedWindowWidth = qBound(920, s.value(QStringLiteral("window/width"), 1320).toInt(), 8192);
+    m_savedWindowHeight = qBound(600, s.value(QStringLiteral("window/height"), 840).toInt(), 8192);
+    m_savedWindowMaximized = s.value(QStringLiteral("window/maximized"), false).toBool();
+
     m_viewerLayoutMode = viewerLayoutFromString(
         s.value(QStringLiteral("viewer/layoutMode"), QStringLiteral("singlePage")).toString());
+    m_viewerReadingDirection = readingDirectionFromString(
+        s.value(QStringLiteral("viewer/readingDirection"), QStringLiteral("ltr")).toString());
     m_inspectorVisible = s.value(QStringLiteral("viewer/inspectorVisible"), true).toBool();
     m_sortOrder = sortOrderFromString(s.value(QStringLiteral("gallery/sortOrder"), QStringLiteral("newest")).toString());
 
@@ -77,7 +108,9 @@ void LibraryStore::saveUiSettings() const {
     QSettings s(localSettingsOrg(), localSettingsApp());
     s.setValue(QStringLiteral("ui/themePreference"), m_themePreference);
     s.setValue(QStringLiteral("gallery/thumbnailSize"), m_thumbnailSize);
+    s.setValue(QStringLiteral("ui/sidebarWidth"), m_sidebarWidth);
     s.setValue(QStringLiteral("viewer/layoutMode"), viewerLayoutToString(m_viewerLayoutMode));
+    s.setValue(QStringLiteral("viewer/readingDirection"), readingDirectionToString(m_viewerReadingDirection));
     s.setValue(QStringLiteral("viewer/inspectorVisible"), m_inspectorVisible);
     s.setValue(QStringLiteral("gallery/sortOrder"), sortOrderToString(m_sortOrder));
 
@@ -89,13 +122,32 @@ void LibraryStore::saveUiSettings() const {
     s.setValue(QStringLiteral("sidebar/tagsExpanded"), m_sidebarTagsExpanded);
 }
 
+void LibraryStore::saveWindowState(int x, int y, int width, int height, bool maximized) {
+    m_savedWindowMaximized = maximized;
+    QSettings s(localSettingsOrg(), localSettingsApp());
+    s.setValue(QStringLiteral("window/maximized"), maximized);
+    if (!maximized && width >= 920 && height >= 600) {
+        m_savedWindowX = x;
+        m_savedWindowY = y;
+        m_savedWindowWidth = width;
+        m_savedWindowHeight = height;
+        s.setValue(QStringLiteral("window/x"), x);
+        s.setValue(QStringLiteral("window/y"), y);
+        s.setValue(QStringLiteral("window/width"), width);
+        s.setValue(QStringLiteral("window/height"), height);
+    }
+}
+
 void LibraryStore::loadLibrary() {
     QString err;
     m_artworks = m_storage.loadArtworks(&err);
     if (!err.isEmpty()) {
         setLastErrorMessage(QStringLiteral("ライブラリの読み込みに失敗しました: %1").arg(err));
     }
+    loadTrashAndPurgeExpired();
+    rebuildMetadataCache();
     refreshFilteredResults();
+    syncSelectedPagesModel();
     emit libraryChanged();
     scheduleMissingVisualAnalysis();
 }
@@ -105,12 +157,145 @@ void LibraryStore::saveLibrary(bool triggerAutoSync) {
     if (!m_storage.saveArtworks(m_artworks, &err)) {
         setLastErrorMessage(QStringLiteral("ライブラリの保存に失敗しました: %1").arg(err));
     }
+    rebuildMetadataCache();
     refreshFilteredResults();
+    syncSelectedPagesModel();
     emit libraryChanged();
     emit selectedArtworkChanged();
     if (triggerAutoSync) {
         scheduleAutoSyncIfNeeded();
     }
+}
+
+void LibraryStore::loadTrashAndPurgeExpired() {
+    m_trashedArtworks = m_storage.loadTrashedArtworks();
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    bool removedAny = false;
+    for (int i = static_cast<int>(m_trashedArtworks.size()) - 1; i >= 0; --i) {
+        const auto& item = m_trashedArtworks.at(i);
+        if (item.deletedAt.daysTo(now) >= TrashRetentionDays) {
+            m_storage.removeTrashedArtworkDirectory(item.artwork.id);
+            m_trashedArtworks.removeAt(i);
+            removedAny = true;
+        }
+    }
+    // Also clean up old staged deleted pages (> 30 days) or leftover staging files on startup
+    const QString pageStaging = QDir(m_storage.trashDirectoryPath()).filePath(QStringLiteral("_pages"));
+    if (QDir(pageStaging).exists()) {
+        QDirIterator it(pageStaging, QDir::Files);
+        while (it.hasNext()) {
+            const QString filePath = it.next();
+            const QFileInfo fi(filePath);
+            if (fi.lastModified().toUTC().daysTo(now) >= TrashRetentionDays || m_undoStack.isEmpty()) {
+                QFile::remove(filePath);
+            }
+        }
+    }
+    if (removedAny) {
+        m_storage.saveTrashedArtworks(m_trashedArtworks);
+    }
+    emit trashChanged();
+}
+
+void LibraryStore::saveTrash() {
+    m_storage.saveTrashedArtworks(m_trashedArtworks);
+    emit trashChanged();
+}
+
+QVariantList LibraryStore::trashedArtworksVariant() const {
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    QVariantList list;
+    list.reserve(m_trashedArtworks.size());
+    for (const TrashedArtwork& item : m_trashedArtworks) {
+        const Artwork& art = item.artwork;
+        QString coverUrl;
+        if (const ArtworkPage* cover = art.coverPage()) {
+            QString rel = cover->relativePath;
+            rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
+            // Artworks/<ID>/<file> -> Trash/<ID>/<file>
+            if (rel.startsWith(QStringLiteral("Artworks/"))) {
+                rel = QStringLiteral("Trash/") + rel.mid(9);
+            }
+            const QString absPath = QDir(m_storage.rootDir()).filePath(rel);
+            if (QFileInfo::exists(absPath)) {
+                const QString encoded = QString::fromUtf8(QUrl::toPercentEncoding(absPath));
+                coverUrl = QStringLiteral("image://folio/thumb/520/%1").arg(encoded);
+            }
+        }
+        const int elapsedDays = static_cast<int>(qMax<qint64>(0, item.deletedAt.daysTo(now)));
+        const int remainingDays = qMax(0, TrashRetentionDays - elapsedDays);
+        list.append(QVariantMap{
+            {QStringLiteral("id"), art.id},
+            {QStringLiteral("title"), art.displayTitle()},
+            {QStringLiteral("artist"), art.displayArtist()},
+            {QStringLiteral("pageCount"), art.pageCount()},
+            {QStringLiteral("coverImageUrl"), coverUrl},
+            {QStringLiteral("deletedAtText"), item.deletedAt.toLocalTime().toString(QStringLiteral("yyyy/MM/dd HH:mm"))},
+            {QStringLiteral("remainingDays"), remainingDays}
+        });
+    }
+    return list;
+}
+
+void LibraryStore::rebuildMetadataCache() {
+    int fav = 0;
+    int orig = 0;
+    int deriv = 0;
+    int multi = 0;
+    for (const Artwork& a : m_artworks) {
+        if (a.isFavorite) ++fav;
+        if (a.workKind == WorkKind::Original) ++orig;
+        else ++deriv;
+        if (a.pages.size() > 1) ++multi;
+    }
+
+    const bool countsDiff = (fav != m_favoritesCount || orig != m_originalCount
+                             || deriv != m_derivativeCount || multi != m_multiPageCount);
+    m_favoritesCount = fav;
+    m_originalCount = orig;
+    m_derivativeCount = deriv;
+    m_multiPageCount = multi;
+    if (countsDiff) {
+        emit countsChanged();
+    }
+
+    QVector<CountedItem> nextSeries = computeSeriesList();
+    if (nextSeries != m_cachedSeries) {
+        m_cachedSeries = std::move(nextSeries);
+        m_cachedSeriesVariant = toVariantList(m_cachedSeries);
+        emit seriesListChanged();
+    }
+
+    QVector<CountedItem> nextChars = computeCharactersList();
+    if (nextChars != m_cachedCharacters) {
+        m_cachedCharacters = std::move(nextChars);
+        m_cachedCharactersVariant = toVariantList(m_cachedCharacters);
+        emit charactersListChanged();
+    }
+
+    QVector<CountedItem> nextArtists = computeArtistsList();
+    if (nextArtists != m_cachedArtists) {
+        m_cachedArtists = std::move(nextArtists);
+        m_cachedArtistsVariant = toVariantList(m_cachedArtists);
+        emit artistsListChanged();
+    }
+
+    QVector<CountedItem> nextTags = computeTagsList();
+    if (nextTags != m_cachedTags) {
+        m_cachedTags = std::move(nextTags);
+        m_cachedTagsVariant = toVariantList(m_cachedTags);
+        emit tagsListChanged();
+    }
+}
+
+void LibraryStore::syncSelectedPagesModel() {
+    const int idx = findArtworkIndex(m_selectedArtworkId);
+    if (idx < 0) {
+        m_selectedPagesModel.clear();
+        return;
+    }
+    const Artwork& art = m_artworks.at(idx);
+    m_selectedPagesModel.setPages(art.id, art.pages, m_storage);
 }
 
 int LibraryStore::findArtworkIndex(const QString& artworkId) const {
@@ -122,30 +307,6 @@ int LibraryStore::findArtworkIndex(const QString& artworkId) const {
         }
     }
     return -1;
-}
-
-int LibraryStore::favoritesCount() const {
-    int c = 0;
-    for (const auto& a : m_artworks) if (a.isFavorite) ++c;
-    return c;
-}
-
-int LibraryStore::originalCount() const {
-    int c = 0;
-    for (const auto& a : m_artworks) if (a.workKind == WorkKind::Original) ++c;
-    return c;
-}
-
-int LibraryStore::derivativeCount() const {
-    int c = 0;
-    for (const auto& a : m_artworks) if (a.workKind == WorkKind::Derivative) ++c;
-    return c;
-}
-
-int LibraryStore::multiPageCount() const {
-    int c = 0;
-    for (const auto& a : m_artworks) if (a.pages.size() > 1) ++c;
-    return c;
 }
 
 QVector<CountedItem> LibraryStore::countedStrings(const QVector<QStringList>& groups) const {
@@ -170,7 +331,7 @@ QVector<CountedItem> LibraryStore::countedStrings(const QVector<QStringList>& gr
     return out;
 }
 
-QVector<CountedItem> LibraryStore::allSeriesList() const {
+QVector<CountedItem> LibraryStore::computeSeriesList() const {
     QMap<QString, int> counts;
     for (const Artwork& a : m_artworks) {
         if (a.workKind == WorkKind::Derivative) {
@@ -179,6 +340,7 @@ QVector<CountedItem> LibraryStore::allSeriesList() const {
         }
     }
     QVector<CountedItem> out;
+    out.reserve(counts.size());
     for (auto it = counts.constBegin(); it != counts.constEnd(); ++it) out.append({it.key(), it.value()});
     std::sort(out.begin(), out.end(), [](const CountedItem& a, const CountedItem& b) {
         if (a.count != b.count) return a.count > b.count;
@@ -187,20 +349,21 @@ QVector<CountedItem> LibraryStore::allSeriesList() const {
     return out;
 }
 
-QVector<CountedItem> LibraryStore::allCharactersList() const {
+QVector<CountedItem> LibraryStore::computeCharactersList() const {
     QVector<QStringList> groups;
     groups.reserve(m_artworks.size());
     for (const auto& a : m_artworks) groups.append(a.characters);
     return countedStrings(groups);
 }
 
-QVector<CountedItem> LibraryStore::allArtistsList() const {
+QVector<CountedItem> LibraryStore::computeArtistsList() const {
     QMap<QString, int> counts;
     for (const Artwork& a : m_artworks) {
         const QString s = a.artist.trimmed();
         if (!s.isEmpty()) counts[s] = counts.value(s, 0) + 1;
     }
     QVector<CountedItem> out;
+    out.reserve(counts.size());
     for (auto it = counts.constBegin(); it != counts.constEnd(); ++it) out.append({it.key(), it.value()});
     std::sort(out.begin(), out.end(), [](const CountedItem& a, const CountedItem& b) {
         if (a.count != b.count) return a.count > b.count;
@@ -209,29 +372,12 @@ QVector<CountedItem> LibraryStore::allArtistsList() const {
     return out;
 }
 
-QVector<CountedItem> LibraryStore::allTagsList() const {
+QVector<CountedItem> LibraryStore::computeTagsList() const {
     QVector<QStringList> groups;
     groups.reserve(m_artworks.size());
     for (const auto& a : m_artworks) groups.append(a.userVisibleTags());
     return countedStrings(groups);
 }
-
-static QVariantList toVariantList(const QVector<CountedItem>& items) {
-    QVariantList list;
-    list.reserve(items.size());
-    for (const auto& item : items) {
-        list.append(QVariantMap{
-            {QStringLiteral("name"), item.name},
-            {QStringLiteral("count"), item.count}
-        });
-    }
-    return list;
-}
-
-QVariantList LibraryStore::allSeriesVariant() const { return toVariantList(allSeriesList()); }
-QVariantList LibraryStore::allCharactersVariant() const { return toVariantList(allCharactersList()); }
-QVariantList LibraryStore::allArtistsVariant() const { return toVariantList(allArtistsList()); }
-QVariantList LibraryStore::allTagsVariant() const { return toVariantList(allTagsList()); }
 
 QString LibraryStore::selectedFilterType() const {
     switch (m_selectedFilter.type) {
@@ -244,6 +390,7 @@ QString LibraryStore::selectedFilterType() const {
     case SidebarFilterType::Character: return QStringLiteral("character");
     case SidebarFilterType::Artist: return QStringLiteral("artist");
     case SidebarFilterType::Series: return QStringLiteral("series");
+    case SidebarFilterType::Trash: return QStringLiteral("trash");
     }
     return QStringLiteral("all");
 }
@@ -263,6 +410,7 @@ QString LibraryStore::navigationTitle() const {
     case SidebarFilterType::Character: return QStringLiteral("キャラクター: %1").arg(m_selectedFilter.value);
     case SidebarFilterType::Artist: return QStringLiteral("作者: %1").arg(m_selectedFilter.value);
     case SidebarFilterType::Series: return QStringLiteral("元作品: %1").arg(m_selectedFilter.value);
+    case SidebarFilterType::Trash: return QStringLiteral("ゴミ箱");
     }
     return QStringLiteral("すべての作品");
 }
@@ -286,6 +434,14 @@ QString LibraryStore::filterContextKey() const {
         .arg(m_searchText)
         .arg(sortOrderToString(m_sortOrder))
         .arg(m_similarityAnchorId);
+}
+
+void LibraryStore::checkAndEmitFilterContextChanged() {
+    const QString key = filterContextKey();
+    if (key != m_lastFilterContextKey) {
+        m_lastFilterContextKey = key;
+        emit filterContextChanged();
+    }
 }
 
 QString LibraryStore::similarityAnchorTitle() const {
@@ -401,7 +557,24 @@ void LibraryStore::setViewerLayoutModeStr(const QString& raw) {
     emit viewerSessionChanged();
 }
 
+void LibraryStore::setViewerReadingDirectionStr(const QString& raw) {
+    const ReadingDirection next = readingDirectionFromString(raw);
+    if (next == m_viewerReadingDirection) return;
+    m_viewerReadingDirection = next;
+    saveUiSettings();
+    emit viewerSessionChanged();
+}
+
 void LibraryStore::setCurrentPageIndex(int idx) {
+    const int artIdx = findArtworkIndex(m_selectedArtworkId);
+    const int maxIdx = artIdx >= 0 ? qMax(0, m_artworks.at(artIdx).pageCount() - 1) : 0;
+    const int clamped = qBound(0, idx, maxIdx);
+    if (clamped == m_currentPageIndex) return;
+    m_currentPageIndex = clamped;
+    emit viewerSessionChanged();
+}
+
+void LibraryStore::syncCurrentPageFromScroll(int idx) {
     const int artIdx = findArtworkIndex(m_selectedArtworkId);
     const int maxIdx = artIdx >= 0 ? qMax(0, m_artworks.at(artIdx).pageCount() - 1) : 0;
     const int clamped = qBound(0, idx, maxIdx);
@@ -445,12 +618,43 @@ void LibraryStore::setThumbnailSize(double sz) {
     emit uiSettingsChanged();
 }
 
+void LibraryStore::setSidebarWidth(double w) {
+    const double clamped = qBound(200.0, w, 360.0);
+    if (qFuzzyCompare(clamped, m_sidebarWidth)) return;
+    m_sidebarWidth = clamped;
+    saveUiSettings();
+    emit uiSettingsChanged();
+}
+
 void LibraryStore::setSidebarLibraryExpanded(bool v) { if (v != m_sidebarLibraryExpanded) { m_sidebarLibraryExpanded = v; saveUiSettings(); emit uiSettingsChanged(); } }
 void LibraryStore::setSidebarKindExpanded(bool v) { if (v != m_sidebarKindExpanded) { m_sidebarKindExpanded = v; saveUiSettings(); emit uiSettingsChanged(); } }
 void LibraryStore::setSidebarSeriesExpanded(bool v) { if (v != m_sidebarSeriesExpanded) { m_sidebarSeriesExpanded = v; saveUiSettings(); emit uiSettingsChanged(); } }
 void LibraryStore::setSidebarCharactersExpanded(bool v) { if (v != m_sidebarCharactersExpanded) { m_sidebarCharactersExpanded = v; saveUiSettings(); emit uiSettingsChanged(); } }
 void LibraryStore::setSidebarArtistsExpanded(bool v) { if (v != m_sidebarArtistsExpanded) { m_sidebarArtistsExpanded = v; saveUiSettings(); emit uiSettingsChanged(); } }
 void LibraryStore::setSidebarTagsExpanded(bool v) { if (v != m_sidebarTagsExpanded) { m_sidebarTagsExpanded = v; saveUiSettings(); emit uiSettingsChanged(); } }
+
+bool LibraryStore::canGoPrevArtwork() const {
+    if (m_selectedArtworkId.isEmpty()) return false;
+    return m_filteredModel.indexOfArtworkId(m_selectedArtworkId) > 0;
+}
+
+bool LibraryStore::canGoNextArtwork() const {
+    if (m_selectedArtworkId.isEmpty()) return false;
+    const int row = m_filteredModel.indexOfArtworkId(m_selectedArtworkId);
+    return row >= 0 && row + 1 < m_filteredModel.rowCount();
+}
+
+void LibraryStore::openAdjacentArtwork(int delta) {
+    if (delta == 0 || m_selectedArtworkId.isEmpty()) return;
+    const int row = m_filteredModel.indexOfArtworkId(m_selectedArtworkId);
+    if (row < 0) return;
+    const int targetRow = row + delta;
+    if (targetRow < 0 || targetRow >= m_filteredModel.rowCount()) return;
+    const QString nextId = m_filteredModel.artworkIdAt(targetRow);
+    if (!nextId.isEmpty()) {
+        openArtwork(nextId);
+    }
+}
 
 void LibraryStore::openArtwork(const QString& artworkId) {
     const QString norm = FolioUuid::normalize(artworkId);
@@ -459,6 +663,7 @@ void LibraryStore::openArtwork(const QString& artworkId) {
         m_selectedArtworkId = norm;
     });
     resetViewerForNewArtwork();
+    syncSelectedPagesModel();
     emit selectedArtworkChanged();
 }
 
@@ -471,6 +676,7 @@ void LibraryStore::closeArtwork() {
     performNavigation([&]() {
         m_selectedArtworkId.clear();
     });
+    syncSelectedPagesModel();
     emit selectedArtworkChanged();
 }
 
@@ -484,6 +690,7 @@ void LibraryStore::navigateToFilter(const QString& filterType, const QString& va
     else if (filterType == QStringLiteral("character")) { next.type = SidebarFilterType::Character; next.value = value; }
     else if (filterType == QStringLiteral("artist")) { next.type = SidebarFilterType::Artist; next.value = value; }
     else if (filterType == QStringLiteral("series")) { next.type = SidebarFilterType::Series; next.value = value; }
+    else if (filterType == QStringLiteral("trash")) next.type = SidebarFilterType::Trash;
     else next.type = SidebarFilterType::All;
 
     if (m_fullScreenPresentation) {
@@ -495,6 +702,7 @@ void LibraryStore::navigateToFilter(const QString& filterType, const QString& va
         m_selectedArtworkId.clear();
         m_selectedFilter = next;
     });
+    syncSelectedPagesModel();
     emit selectedArtworkChanged();
 }
 
@@ -509,6 +717,7 @@ void LibraryStore::findSimilarArtworks(const QString& artworkId) {
         m_similarityAnchorId = norm;
         m_selectedArtworkId.clear();
     });
+    syncSelectedPagesModel();
     emit selectedArtworkChanged();
 }
 
@@ -564,11 +773,21 @@ void LibraryStore::performNavigation(const std::function<void()>& mutate) {
         }
     }
     m_forwardStack.clear();
+
+    const bool filterChanged =
+        (before.selectedFilter != after.selectedFilter)
+        || (before.selectedMediaKindFilter != after.selectedMediaKindFilter)
+        || (before.similarityAnchorId != after.similarityAnchorId)
+        || (before.searchText != after.searchText);
+
     emit navigationChanged();
-    refreshFilteredResults();
+    if (filterChanged) {
+        refreshFilteredResults();
+    }
 }
 
 void LibraryStore::applySnapshot(const NavigationSnapshot& snap) {
+    const NavigationSnapshot before = currentSnapshot();
     const bool artworkChanged = (m_selectedArtworkId != snap.selectedArtworkId);
     m_selectedFilter = snap.selectedFilter;
     m_selectedMediaKindFilter = snap.selectedMediaKindFilter;
@@ -582,9 +801,19 @@ void LibraryStore::applySnapshot(const NavigationSnapshot& snap) {
     } else if (artworkChanged) {
         resetViewerForNewArtwork();
     }
+
+    const bool filterChanged =
+        (before.selectedFilter != snap.selectedFilter)
+        || (before.selectedMediaKindFilter != snap.selectedMediaKindFilter)
+        || (before.similarityAnchorId != snap.similarityAnchorId)
+        || (before.searchText != snap.searchText);
+
+    syncSelectedPagesModel();
     emit navigationChanged();
     emit selectedArtworkChanged();
-    refreshFilteredResults();
+    if (filterChanged) {
+        refreshFilteredResults();
+    }
 }
 
 bool LibraryStore::isSnapshotValid(const NavigationSnapshot& snap) const {
@@ -605,7 +834,7 @@ void LibraryStore::jumpToPage(int index) {
     const int count = m_artworks.at(artIdx).pageCount();
     if (count <= 0) return;
     m_currentPageIndex = qBound(0, index, count - 1);
-    if (m_viewerLayoutMode == ViewerLayoutMode::SinglePage) {
+    if (m_viewerLayoutMode != ViewerLayoutMode::VerticalScroll) {
         m_zoomScale = 1.0;
     }
     emit viewerSessionChanged();
@@ -635,6 +864,14 @@ void LibraryStore::saveGridOffset(const QString& contextKey, double offset) {
 }
 
 void LibraryStore::refreshFilteredResults() {
+    checkAndEmitFilterContextChanged();
+
+    if (m_selectedFilter.type == SidebarFilterType::Trash) {
+        m_filteredModel.setItems({}, m_storage.rootDir());
+        emit filteredChanged();
+        return;
+    }
+
     auto matchesMediaKind = [this](const Artwork& art) -> bool {
         switch (m_selectedMediaKindFilter) {
         case MediaKindFilter::All: return true;
@@ -686,6 +923,7 @@ void LibraryStore::refreshFilteredResults() {
         case SidebarFilterType::Character: ok = art.characters.contains(m_selectedFilter.value); break;
         case SidebarFilterType::Artist: ok = (art.artist == m_selectedFilter.value); break;
         case SidebarFilterType::Series: ok = (art.workKind == WorkKind::Derivative && art.sourceSeries == m_selectedFilter.value); break;
+        case SidebarFilterType::Trash: ok = false; break;
         }
         if (ok) base.append(art);
     }
@@ -728,6 +966,34 @@ QStringList LibraryStore::normalizeStringList(const QStringList& items) {
         }
     }
     return out;
+}
+
+void LibraryStore::pushUndo(UndoEntry entry) {
+    if (m_isUndoing) return;
+    m_undoStack.append(std::move(entry));
+    if (m_undoStack.size() > MaxUndoEntries) {
+        const UndoEntry dropped = m_undoStack.takeFirst();
+        if (dropped.kind == UndoEntry::Kind::RestoreRemovedPage && !dropped.stagedPagePath.isEmpty()) {
+            QFile::remove(dropped.stagedPagePath);
+        }
+    }
+    emit undoStateChanged();
+}
+
+void LibraryStore::clearUndoStack() {
+    for (const auto& e : m_undoStack) {
+        if (e.kind == UndoEntry::Kind::RestoreRemovedPage && !e.stagedPagePath.isEmpty()) {
+            QFile::remove(e.stagedPagePath);
+        }
+    }
+    m_undoStack.clear();
+    emit undoStateChanged();
+}
+
+void LibraryStore::notifyToast(const QString& message, bool canUndoAction) {
+    if (!message.trimmed().isEmpty()) {
+        emit toastRequested(message, canUndoAction && canUndo());
+    }
 }
 
 QString LibraryStore::createArtworkInternal(
@@ -832,11 +1098,12 @@ bool LibraryStore::commitPendingImport(
         clearPendingImport();
         if (!createdId.isEmpty()) {
             openArtwork(createdId);
+            emit toastRequested(QStringLiteral("作品を追加しました"), false);
             return true;
         }
         return false;
     } else {
-        bool any = false;
+        int createdCount = 0;
         for (const QString& p : m_pendingImportPaths) {
             const QString itemTitle = QFileInfo(p).completeBaseName();
             const QString id = createArtworkInternal(
@@ -850,16 +1117,25 @@ bool LibraryStore::commitPendingImport(
                 tags,
                 links,
                 QString());
-            if (!id.isEmpty()) any = true;
+            if (!id.isEmpty()) ++createdCount;
         }
         clearPendingImport();
-        return any;
+        if (createdCount > 0) {
+            emit toastRequested(QStringLiteral("%1 件の作品を追加しました").arg(createdCount), false);
+            return true;
+        }
+        return false;
     }
 }
 
 void LibraryStore::updateSelectedTitle(const QString& title) {
-    const int idx = findArtworkIndex(m_selectedArtworkId);
+    updateArtworkTitle(m_selectedArtworkId, title);
+}
+
+void LibraryStore::updateArtworkTitle(const QString& artworkId, const QString& title) {
+    const int idx = findArtworkIndex(artworkId);
     if (idx < 0 || m_artworks[idx].title == title) return;
+    pushUndo(UndoEntry{UndoEntry::Kind::MetadataSnapshot, QStringLiteral("タイトルを変更"), m_artworks[idx].id, m_artworks[idx], m_currentPageIndex});
     m_artworks[idx].title = title;
     m_artworks[idx].updatedAt = QDateTime::currentDateTimeUtc();
     saveLibrary();
@@ -867,8 +1143,13 @@ void LibraryStore::updateSelectedTitle(const QString& title) {
 }
 
 void LibraryStore::updateSelectedArtist(const QString& artist) {
-    const int idx = findArtworkIndex(m_selectedArtworkId);
+    updateArtworkArtist(m_selectedArtworkId, artist);
+}
+
+void LibraryStore::updateArtworkArtist(const QString& artworkId, const QString& artist) {
+    const int idx = findArtworkIndex(artworkId);
     if (idx < 0 || m_artworks[idx].artist == artist) return;
+    pushUndo(UndoEntry{UndoEntry::Kind::MetadataSnapshot, QStringLiteral("作者を変更"), m_artworks[idx].id, m_artworks[idx], m_currentPageIndex});
     m_artworks[idx].artist = artist;
     m_artworks[idx].updatedAt = QDateTime::currentDateTimeUtc();
     saveLibrary();
@@ -882,6 +1163,7 @@ void LibraryStore::updateSelectedMediaKind(const QString& mediaKind) {
         ? ArtworkMediaKind::Manga
         : ArtworkMediaKind::Illustration;
     if (m_artworks[idx].mediaKind() == kind) return;
+    pushUndo(UndoEntry{UndoEntry::Kind::MetadataSnapshot, QStringLiteral("種別を変更"), m_artworks[idx].id, m_artworks[idx], m_currentPageIndex});
     m_artworks[idx].setMediaKind(kind);
     m_artworks[idx].updatedAt = QDateTime::currentDateTimeUtc();
     saveLibrary();
@@ -892,6 +1174,7 @@ void LibraryStore::updateSelectedWorkKind(const QString& workKind) {
     if (idx < 0) return;
     const WorkKind kind = workKindFromJson(workKind);
     if (m_artworks[idx].workKind == kind) return;
+    pushUndo(UndoEntry{UndoEntry::Kind::MetadataSnapshot, QStringLiteral("区分を変更"), m_artworks[idx].id, m_artworks[idx], m_currentPageIndex});
     m_artworks[idx].workKind = kind;
     if (kind == WorkKind::Original) {
         m_artworks[idx].sourceSeries.clear();
@@ -902,8 +1185,13 @@ void LibraryStore::updateSelectedWorkKind(const QString& workKind) {
 }
 
 void LibraryStore::updateSelectedSourceSeries(const QString& series) {
-    const int idx = findArtworkIndex(m_selectedArtworkId);
+    updateArtworkSourceSeries(m_selectedArtworkId, series);
+}
+
+void LibraryStore::updateArtworkSourceSeries(const QString& artworkId, const QString& series) {
+    const int idx = findArtworkIndex(artworkId);
     if (idx < 0 || m_artworks[idx].sourceSeries == series) return;
+    pushUndo(UndoEntry{UndoEntry::Kind::MetadataSnapshot, QStringLiteral("元作品を変更"), m_artworks[idx].id, m_artworks[idx], m_currentPageIndex});
     m_artworks[idx].sourceSeries = series;
     m_artworks[idx].updatedAt = QDateTime::currentDateTimeUtc();
     saveLibrary();
@@ -911,8 +1199,13 @@ void LibraryStore::updateSelectedSourceSeries(const QString& series) {
 }
 
 void LibraryStore::updateSelectedNote(const QString& note) {
-    const int idx = findArtworkIndex(m_selectedArtworkId);
+    updateArtworkNote(m_selectedArtworkId, note);
+}
+
+void LibraryStore::updateArtworkNote(const QString& artworkId, const QString& note) {
+    const int idx = findArtworkIndex(artworkId);
     if (idx < 0 || m_artworks[idx].note == note) return;
+    pushUndo(UndoEntry{UndoEntry::Kind::MetadataSnapshot, QStringLiteral("メモを変更"), m_artworks[idx].id, m_artworks[idx], m_currentPageIndex});
     m_artworks[idx].note = note;
     m_artworks[idx].updatedAt = QDateTime::currentDateTimeUtc();
     saveLibrary();
@@ -921,9 +1214,20 @@ void LibraryStore::updateSelectedNote(const QString& note) {
 void LibraryStore::toggleFavorite(const QString& artworkId) {
     const int idx = findArtworkIndex(artworkId);
     if (idx < 0) return;
-    m_artworks[idx].isFavorite = !m_artworks[idx].isFavorite;
+    const bool nextFav = !m_artworks[idx].isFavorite;
+    pushUndo(UndoEntry{
+        UndoEntry::Kind::MetadataSnapshot,
+        nextFav ? QStringLiteral("お気に入りに追加") : QStringLiteral("お気に入りから解除"),
+        m_artworks[idx].id,
+        m_artworks[idx],
+        m_currentPageIndex
+    });
+    m_artworks[idx].isFavorite = nextFav;
     m_artworks[idx].updatedAt = QDateTime::currentDateTimeUtc();
     saveLibrary();
+    emit toastRequested(
+        nextFav ? QStringLiteral("お気に入りに追加しました") : QStringLiteral("お気に入りから解除しました"),
+        true);
 }
 
 void LibraryStore::addTagToSelected(const QString& tag) {
@@ -939,6 +1243,7 @@ void LibraryStore::addTagToSelected(const QString& tag) {
         return;
     }
     if (!m_artworks[idx].tags.contains(cleaned)) {
+        pushUndo(UndoEntry{UndoEntry::Kind::MetadataSnapshot, QStringLiteral("タグを追加"), m_artworks[idx].id, m_artworks[idx], m_currentPageIndex});
         m_artworks[idx].tags.append(cleaned);
         m_artworks[idx].updatedAt = QDateTime::currentDateTimeUtc();
         saveLibrary();
@@ -948,7 +1253,9 @@ void LibraryStore::addTagToSelected(const QString& tag) {
 void LibraryStore::removeTagFromSelected(const QString& tag) {
     const int idx = findArtworkIndex(m_selectedArtworkId);
     if (idx < 0) return;
-    if (m_artworks[idx].tags.removeAll(tag) > 0) {
+    if (m_artworks[idx].tags.contains(tag)) {
+        pushUndo(UndoEntry{UndoEntry::Kind::MetadataSnapshot, QStringLiteral("タグを削除"), m_artworks[idx].id, m_artworks[idx], m_currentPageIndex});
+        m_artworks[idx].tags.removeAll(tag);
         m_artworks[idx].updatedAt = QDateTime::currentDateTimeUtc();
         saveLibrary();
     }
@@ -959,6 +1266,7 @@ void LibraryStore::addCharacterToSelected(const QString& character) {
     const QString cleaned = character.trimmed();
     if (idx < 0 || cleaned.isEmpty()) return;
     if (!m_artworks[idx].characters.contains(cleaned)) {
+        pushUndo(UndoEntry{UndoEntry::Kind::MetadataSnapshot, QStringLiteral("キャラクターを追加"), m_artworks[idx].id, m_artworks[idx], m_currentPageIndex});
         m_artworks[idx].characters.append(cleaned);
         m_artworks[idx].updatedAt = QDateTime::currentDateTimeUtc();
         saveLibrary();
@@ -968,7 +1276,9 @@ void LibraryStore::addCharacterToSelected(const QString& character) {
 void LibraryStore::removeCharacterFromSelected(const QString& character) {
     const int idx = findArtworkIndex(m_selectedArtworkId);
     if (idx < 0) return;
-    if (m_artworks[idx].characters.removeAll(character) > 0) {
+    if (m_artworks[idx].characters.contains(character)) {
+        pushUndo(UndoEntry{UndoEntry::Kind::MetadataSnapshot, QStringLiteral("キャラクターを削除"), m_artworks[idx].id, m_artworks[idx], m_currentPageIndex});
+        m_artworks[idx].characters.removeAll(character);
         m_artworks[idx].updatedAt = QDateTime::currentDateTimeUtc();
         saveLibrary();
     }
@@ -978,6 +1288,7 @@ void LibraryStore::addSourceLinkToSelected(const QString& url, const QString& la
     const int idx = findArtworkIndex(m_selectedArtworkId);
     const QString cleaned = url.trimmed();
     if (idx < 0 || cleaned.isEmpty()) return;
+    pushUndo(UndoEntry{UndoEntry::Kind::MetadataSnapshot, QStringLiteral("リンクを追加"), m_artworks[idx].id, m_artworks[idx], m_currentPageIndex});
     m_artworks[idx].sourceLinks.append(SourceLink{FolioUuid::create(), cleaned, label.trimmed()});
     m_artworks[idx].updatedAt = QDateTime::currentDateTimeUtc();
     saveLibrary();
@@ -986,31 +1297,40 @@ void LibraryStore::addSourceLinkToSelected(const QString& url, const QString& la
 void LibraryStore::removeSourceLinkFromSelected(const QString& linkId) {
     const int idx = findArtworkIndex(m_selectedArtworkId);
     if (idx < 0) return;
-    auto& links = m_artworks[idx].sourceLinks;
-    const int prevSize = links.size();
-    links.erase(std::remove_if(links.begin(), links.end(), [&linkId](const SourceLink& l) {
+    const auto& links = m_artworks[idx].sourceLinks;
+    const bool exists = std::any_of(links.begin(), links.end(), [&linkId](const SourceLink& l) { return l.id == linkId; });
+    if (!exists) return;
+
+    pushUndo(UndoEntry{UndoEntry::Kind::MetadataSnapshot, QStringLiteral("リンクを削除"), m_artworks[idx].id, m_artworks[idx], m_currentPageIndex});
+    auto& mutableLinks = m_artworks[idx].sourceLinks;
+    mutableLinks.erase(std::remove_if(mutableLinks.begin(), mutableLinks.end(), [&linkId](const SourceLink& l) {
         return l.id == linkId;
-    }), links.end());
-    if (links.size() != prevSize) {
-        m_artworks[idx].updatedAt = QDateTime::currentDateTimeUtc();
-        saveLibrary();
-    }
+    }), mutableLinks.end());
+    m_artworks[idx].updatedAt = QDateTime::currentDateTimeUtc();
+    saveLibrary();
 }
 
 void LibraryStore::appendPagesFromUrls(const QList<QUrl>& urls, const QString& artworkId) {
     const int idx = findArtworkIndex(artworkId);
     if (idx < 0) return;
     const QStringList paths = LibraryStorage::expandImagePaths(urls);
-    if (paths.isEmpty()) return;
+    if (paths.isEmpty()) {
+        emit toastRequested(QStringLiteral("対応している画像ファイルがありません"), false);
+        return;
+    }
 
     const bool wasEmpty = m_artworks[idx].pages.isEmpty();
+    int added = 0;
     for (const QString& p : paths) {
         if (auto page = m_storage.importImageFile(p, m_artworks[idx].id)) {
             m_artworks[idx].pages.append(*page);
+            ++added;
         }
     }
+    if (added == 0) return;
     m_artworks[idx].updatedAt = QDateTime::currentDateTimeUtc();
     saveLibrary();
+    emit toastRequested(QStringLiteral("%1 ページを追加しました").arg(added), false);
     if (wasEmpty || !m_artworks[idx].visualAnalysis.has_value()) {
         indexArtworkInBackground(m_artworks[idx].id);
     }
@@ -1025,10 +1345,17 @@ void LibraryStore::moveSelectedPage(int fromIndex, int toIndex) {
         || fromIndex == toIndex) {
         return;
     }
+    pushUndo(UndoEntry{UndoEntry::Kind::MetadataSnapshot, QStringLiteral("ページ順序を変更"), m_artworks[idx].id, m_artworks[idx], m_currentPageIndex});
     pages.move(fromIndex, toIndex);
     m_artworks[idx].updatedAt = QDateTime::currentDateTimeUtc();
     if (m_currentPageIndex == fromIndex) {
         m_currentPageIndex = toIndex;
+        emit viewerSessionChanged();
+    } else if (fromIndex < m_currentPageIndex && toIndex >= m_currentPageIndex) {
+        --m_currentPageIndex;
+        emit viewerSessionChanged();
+    } else if (fromIndex > m_currentPageIndex && toIndex <= m_currentPageIndex) {
+        ++m_currentPageIndex;
         emit viewerSessionChanged();
     }
     saveLibrary();
@@ -1055,14 +1382,25 @@ void LibraryStore::removeSelectedPage(const QString& pageId) {
     auto& pages = m_artworks[idx].pages;
     for (int i = 0; i < pages.size(); ++i) {
         if (pages.at(i).id == pageId) {
-            const ArtworkPage removed = pages.takeAt(i);
-            m_storage.removePageFile(removed);
+            UndoEntry undo;
+            undo.kind = UndoEntry::Kind::RestoreRemovedPage;
+            undo.description = QStringLiteral("ページを削除");
+            undo.artworkId = m_artworks[idx].id;
+            undo.previousArtwork = m_artworks[idx];
+            undo.previousPageIndex = m_currentPageIndex;
+            undo.removedPage = pages.at(i);
+            undo.removedPageIndex = i;
+            undo.stagedPagePath = m_storage.movePageFileToTrashStaging(undo.removedPage);
+            pushUndo(std::move(undo));
+
+            pages.removeAt(i);
             m_artworks[idx].updatedAt = QDateTime::currentDateTimeUtc();
             if (m_currentPageIndex >= pages.size()) {
                 m_currentPageIndex = qMax(0, static_cast<int>(pages.size()) - 1);
                 emit viewerSessionChanged();
             }
             saveLibrary();
+            emit toastRequested(QStringLiteral("ページを削除しました"), true);
             if (i == 0) {
                 indexArtworkInBackground(m_artworks[idx].id);
             }
@@ -1074,11 +1412,27 @@ void LibraryStore::removeSelectedPage(const QString& pageId) {
 void LibraryStore::deleteArtwork(const QString& artworkId) {
     const int idx = findArtworkIndex(artworkId);
     if (idx < 0) return;
-    const QString normId = FolioUuid::normalize(m_artworks.at(idx).id);
+    const Artwork art = m_artworks.at(idx);
+    const QString normId = FolioUuid::normalize(art.id);
+
+    // Move files to Trash (30-day retention) instead of immediate permanent deletion
+    if (!m_storage.moveArtworkToTrashDir(normId)) {
+        m_storage.removeArtworkDirectory(normId);
+    }
+    m_storage.removeVisualAnalysis(normId);
+
+    TrashedArtwork trashed{art, QDateTime::currentDateTimeUtc()};
+    m_trashedArtworks.prepend(trashed);
+    saveTrash();
+
+    UndoEntry undo;
+    undo.kind = UndoEntry::Kind::RestoreArtworkFromTrash;
+    undo.description = QStringLiteral("「%1」を削除").arg(art.displayTitle());
+    undo.artworkId = normId;
+    undo.previousListIndex = idx;
+    pushUndo(std::move(undo));
 
     m_artworks.removeAt(idx);
-    m_storage.removeArtworkDirectory(normId);
-    m_storage.removeVisualAnalysis(normId);
 
     if (m_syncState.recordFor(normId).has_value()) {
         m_syncState.markPendingDeletion(normId, QDateTime::currentDateTimeUtc());
@@ -1105,6 +1459,307 @@ void LibraryStore::deleteArtwork(const QString& artworkId) {
 
     emit navigationChanged();
     saveLibrary();
+    emit toastRequested(QStringLiteral("「%1」をゴミ箱に移動しました").arg(art.displayTitle()), true);
+}
+
+void LibraryStore::batchSetFavorite(const QStringList& artworkIds, bool favorite) {
+    if (artworkIds.isEmpty()) return;
+    UndoEntry undo;
+    undo.kind = UndoEntry::Kind::BatchAction;
+    undo.description = favorite ? QStringLiteral("まとめてお気に入り追加") : QStringLiteral("まとめてお気に入り解除");
+
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    int changed = 0;
+    for (const QString& rawId : artworkIds) {
+        const int idx = findArtworkIndex(rawId);
+        if (idx >= 0 && m_artworks[idx].isFavorite != favorite) {
+            undo.batchSnapshots.append({idx, m_artworks[idx]});
+            m_artworks[idx].isFavorite = favorite;
+            m_artworks[idx].updatedAt = now;
+            ++changed;
+        }
+    }
+    if (changed == 0) return;
+    pushUndo(std::move(undo));
+    saveLibrary();
+    emit toastRequested(
+        favorite ? QStringLiteral("%1 件をお気に入りに追加しました").arg(changed)
+                 : QStringLiteral("%1 件をお気に入りから解除しました").arg(changed),
+        true);
+}
+
+void LibraryStore::batchEditMetadata(
+    const QStringList& artworkIds,
+    const QString& artist, bool applyArtist,
+    const QString& workKind, bool applyWorkKind,
+    const QString& mediaKind, bool applyMediaKind,
+    const QString& sourceSeries, bool applySeries,
+    const QStringList& addTags,
+    const QStringList& addCharacters) {
+    if (artworkIds.isEmpty()) return;
+    UndoEntry undo;
+    undo.kind = UndoEntry::Kind::BatchAction;
+    undo.description = QStringLiteral("一括編集");
+
+    const QStringList cleanAddTags = normalizeStringList(addTags);
+    const QStringList cleanAddChars = normalizeStringList(addCharacters);
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    int changed = 0;
+
+    for (const QString& rawId : artworkIds) {
+        const int idx = findArtworkIndex(rawId);
+        if (idx < 0) continue;
+        const Artwork before = m_artworks[idx];
+        Artwork& art = m_artworks[idx];
+
+        if (applyArtist) art.artist = artist.trimmed();
+        if (applyWorkKind) {
+            art.workKind = workKindFromJson(workKind);
+            if (art.workKind == WorkKind::Original) art.sourceSeries.clear();
+        }
+        if (applySeries && art.workKind == WorkKind::Derivative) {
+            art.sourceSeries = sourceSeries.trimmed();
+        }
+        if (applyMediaKind) {
+            art.setMediaKind(mediaKind == QStringLiteral("manga") ? ArtworkMediaKind::Manga : ArtworkMediaKind::Illustration);
+        }
+        for (const QString& t : cleanAddTags) {
+            if (!Artwork::isReservedMediaTag(t) && !art.tags.contains(t)) {
+                art.tags.append(t);
+            }
+        }
+        for (const QString& c : cleanAddChars) {
+            if (!art.characters.contains(c)) {
+                art.characters.append(c);
+            }
+        }
+
+        const bool modified = (art.artist != before.artist)
+            || (art.workKind != before.workKind)
+            || (art.sourceSeries != before.sourceSeries)
+            || (art.tags != before.tags)
+            || (art.characters != before.characters);
+        if (modified) {
+            undo.batchSnapshots.append({idx, before});
+            art.updatedAt = now;
+            ++changed;
+        }
+    }
+
+    if (changed == 0) return;
+    pushUndo(std::move(undo));
+    saveLibrary();
+    emit toastRequested(QStringLiteral("%1 件の作品を更新しました").arg(changed), true);
+}
+
+void LibraryStore::batchDeleteArtworks(const QStringList& artworkIds) {
+    if (artworkIds.isEmpty()) return;
+    QVector<int> indices;
+    for (const QString& rawId : artworkIds) {
+        const int idx = findArtworkIndex(rawId);
+        if (idx >= 0 && !indices.contains(idx)) {
+            indices.append(idx);
+        }
+    }
+    if (indices.isEmpty()) return;
+    std::sort(indices.begin(), indices.end(), std::greater<int>());
+
+    UndoEntry undo;
+    undo.kind = UndoEntry::Kind::BatchAction;
+    undo.description = QStringLiteral("%1 件の作品を削除").arg(indices.size());
+
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    for (int idx : indices) {
+        const Artwork art = m_artworks.at(idx);
+        const QString normId = FolioUuid::normalize(art.id);
+        if (!m_storage.moveArtworkToTrashDir(normId)) {
+            m_storage.removeArtworkDirectory(normId);
+        }
+        m_storage.removeVisualAnalysis(normId);
+        m_trashedArtworks.prepend(TrashedArtwork{art, now});
+        undo.batchTrashedIds.append(normId);
+        undo.batchSnapshots.append({idx, art});
+
+        if (m_syncState.recordFor(normId).has_value()) {
+            m_syncState.markPendingDeletion(normId, now);
+        }
+        if (FolioUuid::normalize(m_selectedArtworkId) == normId) {
+            m_selectedArtworkId.clear();
+            m_fullScreenPresentation = false;
+        }
+        if (FolioUuid::normalize(m_similarityAnchorId) == normId) {
+            m_similarityAnchorId.clear();
+        }
+        m_artworks.removeAt(idx);
+    }
+
+    m_storage.saveSyncState(m_syncState);
+    saveTrash();
+    pushUndo(std::move(undo));
+    emit navigationChanged();
+    saveLibrary();
+    emit toastRequested(QStringLiteral("%1 件をゴミ箱に移動しました").arg(indices.size()), true);
+}
+
+void LibraryStore::restoreFromTrash(const QString& artworkId) {
+    const QString normId = FolioUuid::normalize(artworkId);
+    int trashIdx = -1;
+    for (int i = 0; i < m_trashedArtworks.size(); ++i) {
+        if (FolioUuid::normalize(m_trashedArtworks.at(i).artwork.id) == normId) {
+            trashIdx = i;
+            break;
+        }
+    }
+    if (trashIdx < 0) return;
+
+    const TrashedArtwork item = m_trashedArtworks.takeAt(trashIdx);
+    m_storage.restoreArtworkFromTrashDir(normId);
+    m_syncState.clearPendingDeletion(normId);
+    m_storage.saveSyncState(m_syncState);
+    saveTrash();
+
+    Artwork restored = item.artwork;
+    restored.updatedAt = QDateTime::currentDateTimeUtc();
+    if (findArtworkIndex(normId) < 0) {
+        m_artworks.prepend(restored);
+    }
+    saveLibrary();
+    if (restored.visualAnalysis.has_value()) {
+        m_storage.saveVisualAnalysis(*restored.visualAnalysis, normId);
+    } else {
+        indexArtworkInBackground(normId);
+    }
+    emit toastRequested(QStringLiteral("「%1」を復元しました").arg(restored.displayTitle()), false);
+}
+
+void LibraryStore::permanentlyDeleteFromTrash(const QString& artworkId) {
+    const QString normId = FolioUuid::normalize(artworkId);
+    for (int i = 0; i < m_trashedArtworks.size(); ++i) {
+        if (FolioUuid::normalize(m_trashedArtworks.at(i).artwork.id) == normId) {
+            m_storage.removeTrashedArtworkDirectory(normId);
+            m_trashedArtworks.removeAt(i);
+            saveTrash();
+            emit toastRequested(QStringLiteral("ゴミ箱から完全に削除しました"), false);
+            return;
+        }
+    }
+}
+
+void LibraryStore::emptyTrash() {
+    if (m_trashedArtworks.isEmpty()) return;
+    for (const TrashedArtwork& item : m_trashedArtworks) {
+        m_storage.removeTrashedArtworkDirectory(item.artwork.id);
+    }
+    m_trashedArtworks.clear();
+    saveTrash();
+    emit toastRequested(QStringLiteral("ゴミ箱を空にしました"), false);
+}
+
+bool LibraryStore::undo() {
+    if (m_undoStack.isEmpty()) return false;
+    const UndoEntry entry = m_undoStack.takeLast();
+    emit undoStateChanged();
+
+    struct UndoGuard {
+        bool& flag;
+        explicit UndoGuard(bool& f) : flag(f) { flag = true; }
+        ~UndoGuard() { flag = false; }
+    } guard(m_isUndoing);
+
+    switch (entry.kind) {
+    case UndoEntry::Kind::MetadataSnapshot: {
+        const int idx = findArtworkIndex(entry.artworkId);
+        if (idx < 0) return false;
+        m_artworks[idx] = entry.previousArtwork;
+        if (FolioUuid::normalize(m_selectedArtworkId) == FolioUuid::normalize(entry.artworkId)) {
+            m_currentPageIndex = qBound(0, entry.previousPageIndex, qMax(0, m_artworks[idx].pageCount() - 1));
+            emit viewerSessionChanged();
+        }
+        saveLibrary();
+        emit navigationChanged();
+        emit toastRequested(QStringLiteral("元に戻しました: %1").arg(entry.description), false);
+        return true;
+    }
+    case UndoEntry::Kind::RestoreArtworkFromTrash: {
+        const QString normId = FolioUuid::normalize(entry.artworkId);
+        int trashIdx = -1;
+        for (int i = 0; i < m_trashedArtworks.size(); ++i) {
+            if (FolioUuid::normalize(m_trashedArtworks.at(i).artwork.id) == normId) {
+                trashIdx = i;
+                break;
+            }
+        }
+        if (trashIdx < 0) return false;
+        const TrashedArtwork item = m_trashedArtworks.takeAt(trashIdx);
+        m_storage.restoreArtworkFromTrashDir(normId);
+        m_syncState.clearPendingDeletion(normId);
+        m_storage.saveSyncState(m_syncState);
+        saveTrash();
+
+        const int insertAt = qBound(0, entry.previousListIndex, static_cast<int>(m_artworks.size()));
+        m_artworks.insert(insertAt, item.artwork);
+        if (item.artwork.visualAnalysis.has_value()) {
+            m_storage.saveVisualAnalysis(*item.artwork.visualAnalysis, normId);
+        }
+        saveLibrary();
+        emit toastRequested(QStringLiteral("元に戻しました: %1").arg(entry.description), false);
+        return true;
+    }
+    case UndoEntry::Kind::RestoreRemovedPage: {
+        const int idx = findArtworkIndex(entry.artworkId);
+        if (idx < 0) return false;
+        if (!m_storage.restorePageFileFromTrashStaging(entry.stagedPagePath, entry.removedPage)) {
+            return false;
+        }
+        m_artworks[idx] = entry.previousArtwork;
+        if (FolioUuid::normalize(m_selectedArtworkId) == FolioUuid::normalize(entry.artworkId)) {
+            m_currentPageIndex = qBound(0, entry.previousPageIndex, qMax(0, m_artworks[idx].pageCount() - 1));
+            emit viewerSessionChanged();
+        }
+        saveLibrary();
+        emit toastRequested(QStringLiteral("元に戻しました: ページ削除"), false);
+        return true;
+    }
+    case UndoEntry::Kind::BatchAction: {
+        if (!entry.batchTrashedIds.isEmpty()) {
+            // Restore trashed items in ascending index order
+            QVector<QPair<int, Artwork>> toRestore = entry.batchSnapshots;
+            std::sort(toRestore.begin(), toRestore.end(), [](const auto& a, const auto& b) {
+                return a.first < b.first;
+            });
+            for (const auto& pair : toRestore) {
+                const QString normId = FolioUuid::normalize(pair.second.id);
+                for (int i = 0; i < m_trashedArtworks.size(); ++i) {
+                    if (FolioUuid::normalize(m_trashedArtworks.at(i).artwork.id) == normId) {
+                        m_trashedArtworks.removeAt(i);
+                        break;
+                    }
+                }
+                m_storage.restoreArtworkFromTrashDir(normId);
+                m_syncState.clearPendingDeletion(normId);
+                if (pair.second.visualAnalysis.has_value()) {
+                    m_storage.saveVisualAnalysis(*pair.second.visualAnalysis, normId);
+                }
+                const int insertAt = qBound(0, pair.first, static_cast<int>(m_artworks.size()));
+                m_artworks.insert(insertAt, pair.second);
+            }
+            m_storage.saveSyncState(m_syncState);
+            saveTrash();
+        } else {
+            for (const auto& pair : entry.batchSnapshots) {
+                const int idx = findArtworkIndex(pair.second.id);
+                if (idx >= 0) {
+                    m_artworks[idx] = pair.second;
+                }
+            }
+        }
+        saveLibrary();
+        emit navigationChanged();
+        emit toastRequested(QStringLiteral("元に戻しました: %1").arg(entry.description), false);
+        return true;
+    }
+    }
+    return false;
 }
 
 bool LibraryStore::prepareImportFromUrls(const QList<QUrl>& urls) {
@@ -1118,6 +1773,102 @@ bool LibraryStore::prepareImportFromUrls(const QList<QUrl>& urls) {
     emit pendingImportChanged();
     emit openImportDialogRequested();
     return true;
+}
+
+bool LibraryStore::appendPendingImportFromUrls(const QList<QUrl>& urls) {
+    const QStringList paths = LibraryStorage::expandImagePaths(urls);
+    if (paths.isEmpty()) return false;
+
+    QSet<QString> existing(m_pendingImportPaths.begin(), m_pendingImportPaths.end());
+    int added = 0;
+    for (const QString& p : paths) {
+        if (!existing.contains(p)) {
+            existing.insert(p);
+            m_pendingImportPaths.append(p);
+            ++added;
+        }
+    }
+    if (added > 0) {
+        if (m_pendingImportPaths.size() > 1 && m_pendingImportMediaKind.isEmpty()) {
+            m_pendingImportMediaKind = QStringLiteral("manga");
+        }
+        emit pendingImportChanged();
+    }
+    return added > 0;
+}
+
+QString LibraryStore::handleDroppedUrls(const QList<QUrl>& urls, const QString& dropText) {
+    if (!urls.isEmpty()) {
+        if (prepareImportFromUrls(urls)) {
+            return QStringLiteral("images");
+        }
+        for (const QUrl& u : urls) {
+            const QString s = u.toString();
+            if (XMediaDownloader::containsSupportedUrl(s)) {
+                emit openXLinkWithUrlRequested(s);
+                return QStringLiteral("link");
+            }
+        }
+    }
+    if (!dropText.trimmed().isEmpty() && XMediaDownloader::containsSupportedUrl(dropText)) {
+        const auto extracted = XMediaDownloader::extractUrls(dropText);
+        if (!extracted.isEmpty()) {
+            emit openXLinkWithUrlRequested(extracted.first().toString());
+            return QStringLiteral("link");
+        }
+    }
+    return QStringLiteral("unsupported");
+}
+
+QString LibraryStore::importFromClipboard() {
+    auto* cb = QApplication::clipboard();
+    if (!cb) return QStringLiteral("empty");
+
+    const QMimeData* mime = cb->mimeData();
+    if (mime && mime->hasImage()) {
+        const QImage img = cb->image();
+        if (!img.isNull()) {
+            QTemporaryDir stagingDir(QDir::tempPath() + QStringLiteral("/folio-clip-XXXXXX"));
+            stagingDir.setAutoRemove(false);
+            if (stagingDir.isValid()) {
+                const QString filePath = QDir(stagingDir.path()).filePath(QStringLiteral("clipboard.png"));
+                if (img.save(filePath, "PNG")) {
+                    clearPendingImport();
+                    m_pendingStagingDirectory = stagingDir.path();
+                    m_pendingImportPaths = {filePath};
+                    m_pendingImportTitle = QStringLiteral("クリップボード画像");
+                    m_pendingImportMediaKind = QStringLiteral("illustration");
+                    emit pendingImportChanged();
+                    emit openImportDialogRequested();
+                    return QStringLiteral("images");
+                }
+                stagingDir.remove();
+            }
+        }
+    }
+
+    if (mime && mime->hasUrls()) {
+        const QList<QUrl> urls = mime->urls();
+        if (prepareImportFromUrls(urls)) {
+            return QStringLiteral("images");
+        }
+        for (const QUrl& u : urls) {
+            if (XMediaDownloader::containsSupportedUrl(u.toString())) {
+                emit openXLinkWithUrlRequested(u.toString());
+                return QStringLiteral("link");
+            }
+        }
+    }
+
+    const QString text = cb->text().trimmed();
+    if (!text.isEmpty() && XMediaDownloader::containsSupportedUrl(text)) {
+        const auto extracted = XMediaDownloader::extractUrls(text);
+        if (!extracted.isEmpty()) {
+            emit openXLinkWithUrlRequested(extracted.first().toString());
+            return QStringLiteral("link");
+        }
+    }
+    return QStringLiteral("empty");
 }
 
 void LibraryStore::clearPendingImport() {
@@ -1235,6 +1986,7 @@ void LibraryStore::startXLinkDownload(const QString& inputText, bool quickAdd) {
                     self->openArtwork(createdId);
                     emit self->linkDownloadChanged();
                     emit self->linkQuickAddFinished();
+                    emit self->toastRequested(QStringLiteral("リンクから作品を追加しました"), false);
                 } else {
                     self->m_linkDownloadError = QStringLiteral("作品の保存に失敗しました。");
                     emit self->linkDownloadChanged();
@@ -1267,10 +2019,7 @@ void LibraryStore::startXLinkDownload(const QString& inputText, bool quickAdd) {
 }
 
 QStringList LibraryStore::suggestSingleValue(const QString& kind, const QString& query, const QString& currentValue) const {
-    QVector<CountedItem> source;
-    if (kind == QStringLiteral("artist")) source = allArtistsList();
-    else if (kind == QStringLiteral("series")) source = allSeriesList();
-
+    const QVector<CountedItem>& source = (kind == QStringLiteral("series")) ? m_cachedSeries : m_cachedArtists;
     QStringList candidates;
     candidates.reserve(source.size());
     for (const auto& item : source) candidates.append(item.name);
@@ -1282,10 +2031,7 @@ QStringList LibraryStore::suggestSingleValue(const QString& kind, const QString&
 }
 
 QStringList LibraryStore::suggestTokenItems(const QString& kind, const QString& rawInput, const QStringList& exclude) const {
-    QVector<CountedItem> source;
-    if (kind == QStringLiteral("character")) source = allCharactersList();
-    else if (kind == QStringLiteral("tag")) source = allTagsList();
-
+    const QVector<CountedItem>& source = (kind == QStringLiteral("character")) ? m_cachedCharacters : m_cachedTags;
     QStringList candidates;
     candidates.reserve(source.size());
     for (const auto& item : source) candidates.append(item.name);
@@ -1293,6 +2039,116 @@ QStringList LibraryStore::suggestTokenItems(const QString& kind, const QString& 
     const QSet<QString> excl(exclude.begin(), exclude.end());
     const QString q = SuggestionHelper::extractActiveQuery(rawInput);
     return SuggestionHelper::filterSuggestions(candidates, q, excl, 8);
+}
+
+QStringList LibraryStore::suggestSearchTerms(const QString& query) const {
+    const QString trimmed = query.trimmed();
+    if (trimmed.isEmpty()) {
+        return {};
+    }
+    const QString lower = trimmed.toLower();
+    QString prefix;
+    QString activePart = trimmed;
+
+    static const QStringList prefixes = {
+        QStringLiteral("tag:"), QStringLiteral("artist:"), QStringLiteral("character:"), QStringLiteral("series:")
+    };
+
+    const int lastSpace = trimmed.lastIndexOf(QLatin1Char(' '));
+    const QString head = lastSpace >= 0 ? trimmed.left(lastSpace + 1) : QString();
+    const QString tail = lastSpace >= 0 ? trimmed.mid(lastSpace + 1) : trimmed;
+    const int colon = tail.indexOf(QLatin1Char(':'));
+    if (colon > 0) {
+        const QString p = tail.left(colon + 1).toLower();
+        activePart = tail.mid(colon + 1);
+        prefix = p;
+    } else {
+        activePart = tail;
+    }
+
+    QStringList out;
+    auto appendUnique = [&out, &head](const QString& suggestion) {
+        const QString full = head + suggestion;
+        if (!out.contains(full) && out.size() < 8) {
+            out.append(full);
+        }
+    };
+
+    if (prefix == QStringLiteral("tag:") || prefix == QStringLiteral("タグ:")) {
+        for (const auto& item : m_cachedTags) {
+            if (activePart.isEmpty() || item.name.toLower().contains(activePart.toLower())) {
+                const QString val = item.name.contains(QLatin1Char(' '))
+                    ? QStringLiteral("\"%1\"").arg(item.name) : item.name;
+                appendUnique(prefix + val);
+            }
+        }
+        return out;
+    }
+    if (prefix == QStringLiteral("artist:") || prefix == QStringLiteral("作者:")) {
+        for (const auto& item : m_cachedArtists) {
+            if (activePart.isEmpty() || item.name.toLower().contains(activePart.toLower())) {
+                const QString val = item.name.contains(QLatin1Char(' '))
+                    ? QStringLiteral("\"%1\"").arg(item.name) : item.name;
+                appendUnique(prefix + val);
+            }
+        }
+        return out;
+    }
+    if (prefix == QStringLiteral("character:") || prefix == QStringLiteral("キャラ:")) {
+        for (const auto& item : m_cachedCharacters) {
+            if (activePart.isEmpty() || item.name.toLower().contains(activePart.toLower())) {
+                const QString val = item.name.contains(QLatin1Char(' '))
+                    ? QStringLiteral("\"%1\"").arg(item.name) : item.name;
+                appendUnique(prefix + val);
+            }
+        }
+        return out;
+    }
+    if (prefix == QStringLiteral("series:") || prefix == QStringLiteral("原作:")) {
+        for (const auto& item : m_cachedSeries) {
+            if (activePart.isEmpty() || item.name.toLower().contains(activePart.toLower())) {
+                const QString val = item.name.contains(QLatin1Char(' '))
+                    ? QStringLiteral("\"%1\"").arg(item.name) : item.name;
+                appendUnique(prefix + val);
+            }
+        }
+        return out;
+    }
+
+    if (tail.size() >= 1 && !tail.contains(QLatin1Char(':'))) {
+        for (const QString& p : prefixes) {
+            if (p.startsWith(lower) && p != lower) {
+                appendUnique(p);
+            }
+        }
+    }
+
+    const QString qLower = activePart.toLower();
+    for (const auto& item : m_cachedTags) {
+        if (item.name.toLower().contains(qLower)) {
+            const QString val = item.name.contains(QLatin1Char(' '))
+                ? QStringLiteral("tag:\"%1\"").arg(item.name)
+                : QStringLiteral("tag:%1").arg(item.name);
+            appendUnique(val);
+        }
+    }
+    for (const auto& item : m_cachedArtists) {
+        if (item.name.toLower().contains(qLower)) {
+            const QString val = item.name.contains(QLatin1Char(' '))
+                ? QStringLiteral("artist:\"%1\"").arg(item.name)
+                : QStringLiteral("artist:%1").arg(item.name);
+            appendUnique(val);
+        }
+    }
+    for (const auto& item : m_cachedCharacters) {
+        if (item.name.toLower().contains(qLower)) {
+            const QString val = item.name.contains(QLatin1Char(' '))
+                ? QStringLiteral("character:\"%1\"").arg(item.name)
+                : QStringLiteral("character:%1").arg(item.name);
+            appendUnique(val);
+        }
+    }
+    return out;
 }
 
 QString LibraryStore::extractActiveQuery(const QString& rawInput) const {
@@ -1415,34 +2271,60 @@ void LibraryStore::runBatchIndexing(const QStringList& ids) {
 }
 
 void LibraryStore::downloadAiModels() {
-    if (m_isDownloadingAiModel || aiModelReady()) return;
+    if (m_isDownloadingAiModel) return;
 
     auto cancelFlag = std::make_shared<std::atomic<bool>>(false);
     m_modelDownloadCancelFlag = cancelFlag;
     m_isDownloadingAiModel = true;
     m_aiModelDownloadProgress = 0.0;
-    m_aiModelDownloadMessage = QStringLiteral("AI検索モデルを準備しています...");
+    const bool alreadyPresent = aiModelReady();
+    m_aiModelDownloadMessage = alreadyPresent
+        ? QStringLiteral("導入済みモデルの整合性を検証しています...")
+        : QStringLiteral("AI検索モデルを準備しています...");
     emit aiModelChanged();
 
     QPointer<LibraryStore> self(this);
     const ClipModelManager mgr = m_visualAnalyzer.modelManager();
 
-    QThread* thread = QThread::create([self, mgr, cancelFlag]() {
+    QThread* thread = QThread::create([self, mgr, cancelFlag, alreadyPresent]() {
         QString err;
-        const bool ok = mgr.ensureModelsDownloaded(
-            [self, cancelFlag](const QString& msg, double progress) {
-                if (cancelFlag->load() || !self) return;
-                QMetaObject::invokeMethod(qApp, [self, msg, progress]() {
-                    if (!self) return;
-                    self->m_aiModelDownloadMessage = msg;
-                    self->m_aiModelDownloadProgress = progress;
-                    emit self->aiModelChanged();
-                }, Qt::QueuedConnection);
-            },
-            cancelFlag.get(),
-            &err);
+        bool ok = true;
+        if (alreadyPresent) {
+            QString verifyErr;
+            if (!mgr.verifyChecksums(&verifyErr)) {
+                // Remove corrupted files and re-download
+                for (const ModelFileSpec& spec : ClipModelManager::requiredFiles()) {
+                    QFile::remove(QDir(mgr.modelsDirectory()).filePath(spec.fileName));
+                }
+                ok = mgr.ensureModelsDownloaded(
+                    [self, cancelFlag](const QString& msg, double progress) {
+                        if (cancelFlag->load() || !self) return;
+                        QMetaObject::invokeMethod(qApp, [self, msg, progress]() {
+                            if (!self) return;
+                            self->m_aiModelDownloadMessage = msg;
+                            self->m_aiModelDownloadProgress = progress;
+                            emit self->aiModelChanged();
+                        }, Qt::QueuedConnection);
+                    },
+                    cancelFlag.get(),
+                    &err);
+            }
+        } else {
+            ok = mgr.ensureModelsDownloaded(
+                [self, cancelFlag](const QString& msg, double progress) {
+                    if (cancelFlag->load() || !self) return;
+                    QMetaObject::invokeMethod(qApp, [self, msg, progress]() {
+                        if (!self) return;
+                        self->m_aiModelDownloadMessage = msg;
+                        self->m_aiModelDownloadProgress = progress;
+                        emit self->aiModelChanged();
+                    }, Qt::QueuedConnection);
+                },
+                cancelFlag.get(),
+                &err);
+        }
 
-        QMetaObject::invokeMethod(qApp, [self, ok, err]() {
+        QMetaObject::invokeMethod(qApp, [self, ok, err, alreadyPresent]() {
             if (!self) return;
             self->m_isDownloadingAiModel = false;
             if (!ok) {
@@ -1452,8 +2334,10 @@ void LibraryStore::downloadAiModels() {
                 }
             } else {
                 self->m_aiModelDownloadProgress = 1.0;
-                self->m_aiModelDownloadMessage = QStringLiteral("AI検索モデルの準備が完了しました");
-                self->reindexAllArtworks();
+                self->m_aiModelDownloadMessage = alreadyPresent
+                    ? QStringLiteral("モデルファイルの検証が完了しました（正常）")
+                    : QStringLiteral("AI検索モデルの準備が完了しました");
+                self->scheduleMissingVisualAnalysis();
             }
             emit self->aiModelChanged();
         }, Qt::QueuedConnection);

@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -7,33 +9,75 @@ Rectangle {
     color: FolioTheme.surfaceContainerLow
 
     signal addPagesRequested(string artworkId)
+    signal exitFocusRequested()
 
     property string confirmDeleteId: ""
 
     readonly property var art: libraryStore.selectedArtwork
-    readonly property var pages: libraryStore.selectedArtworkPages
     readonly property var links: libraryStore.selectedArtworkLinks
     readonly property string artId: art && art.id ? art.id : ""
+    readonly property int pageCount: libraryStore.selectedPagesModel ? libraryStore.selectedPagesModel.count : 0
 
-    // Keep drafts synced when artwork selection or external edits (e.g. Sync) change
-    onArtChanged: {
-        syncDraftFields()
+    // The artwork whose values are currently loaded into the draft fields
+    property string boundArtId: ""
+    property bool titleDirty: false
+    property bool artistDirty: false
+    property bool seriesDirty: false
+    property bool noteDirty: false
+    property bool syncingFields: false
+
+    // Commit pending edits to the artwork they were typed for, then load the new one
+    onArtIdChanged: {
+        commitDirtyFields()
+        boundArtId = artId
         confirmDeleteId = ""
+        reloadAllFields()
     }
 
-    function syncDraftFields() {
-        if (!art || !art.id) {
-            titleField.text = ""
-            artistField.text = ""
-            seriesField.text = ""
-            noteArea.text = ""
-            return
+    // Same artwork updated (edits, sync, analysis): refresh only untouched fields
+    onArtChanged: {
+        if (artId === boundArtId) {
+            refreshCleanFields()
         }
-        if (!titleField.activeFocus) titleField.text = art.title || ""
-        if (!artistField.activeFocus) artistField.text = art.artist || ""
-        if (!seriesField.activeFocus) seriesField.text = art.sourceSeries || ""
-        if (!noteArea.activeFocus) noteArea.text = art.note || ""
     }
+
+    function commitDirtyFields() {
+        if (boundArtId.length === 0) return
+        const targetId = boundArtId
+        if (titleDirty) libraryStore.updateArtworkTitle(targetId, titleField.text)
+        if (artistDirty) libraryStore.updateArtworkArtist(targetId, artistField.text)
+        if (seriesDirty) libraryStore.updateArtworkSourceSeries(targetId, seriesField.text)
+        if (noteDirty) libraryStore.updateArtworkNote(targetId, noteArea.text)
+        titleDirty = false
+        artistDirty = false
+        seriesDirty = false
+        noteDirty = false
+    }
+
+    function reloadAllFields() {
+        syncingFields = true
+        titleField.text = (art && art.title) ? art.title : ""
+        artistField.text = (art && art.artist) ? art.artist : ""
+        seriesField.text = (art && art.sourceSeries) ? art.sourceSeries : ""
+        noteArea.text = (art && art.note) ? art.note : ""
+        titleDirty = false
+        artistDirty = false
+        seriesDirty = false
+        noteDirty = false
+        syncingFields = false
+    }
+
+    function refreshCleanFields() {
+        if (!art || !art.id) return
+        syncingFields = true
+        if (!titleDirty) titleField.text = art.title || ""
+        if (!artistDirty) artistField.text = art.artist || ""
+        if (!seriesDirty) seriesField.text = art.sourceSeries || ""
+        if (!noteDirty) noteArea.text = art.note || ""
+        syncingFields = false
+    }
+
+    Component.onDestruction: commitDirtyFields()
 
     // Left 1px divider
     Rectangle {
@@ -53,31 +97,46 @@ Rectangle {
         Layout.topMargin: 8
     }
 
-    component SegmentedButton: Rectangle {
-        property string label: ""
+    component SegmentedButton: AbstractButton {
+        id: segBtn
         property bool active: false
-        signal clicked()
+        Layout.preferredHeight: 30
+        hoverEnabled: true
+        focusPolicy: Qt.TabFocus
+        Accessible.name: text
 
-        height: 30
-        radius: 6
-        color: active ? FolioTheme.surfaceContainerLowest : (ma.containsMouse ? FolioTheme.hoverOverlay : "transparent")
-        border.width: active ? 1 : 0
-        border.color: FolioTheme.outlineVariant
-
-        Text {
-            anchors.centerIn: parent
-            text: parent.label
-            font.pixelSize: 12
-            font.weight: active ? Font.Medium : Font.Normal
-            color: active ? FolioTheme.onSurface : FolioTheme.onSurfaceVariant
+        background: Rectangle {
+            radius: 6
+            color: segBtn.active ? FolioTheme.surfaceContainerLowest : (segBtn.hovered ? FolioTheme.hoverOverlay : "transparent")
+            border.width: segBtn.visualFocus ? 2 : (segBtn.active ? 1 : 0)
+            border.color: segBtn.visualFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
         }
 
-        MouseArea {
-            id: ma
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: parent.clicked()
+        contentItem: Text {
+            text: segBtn.text
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            font.pixelSize: 12
+            font.weight: segBtn.active ? Font.Medium : Font.Normal
+            color: segBtn.active ? FolioTheme.onSurface : FolioTheme.onSurfaceVariant
+        }
+    }
+
+    component DraftTextField: TextField {
+        id: draftField
+        Layout.fillWidth: true
+        topPadding: 8
+        bottomPadding: 8
+        leftPadding: 10
+        rightPadding: 10
+        font.pixelSize: 13
+        color: FolioTheme.onSurface
+        selectByMouse: true
+        background: Rectangle {
+            radius: 8
+            color: FolioTheme.surfaceContainerLowest
+            border.width: draftField.activeFocus ? 1.5 : 1
+            border.color: draftField.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
         }
     }
 
@@ -115,53 +174,23 @@ Rectangle {
                     Layout.fillWidth: true
                 }
 
-                Rectangle {
-                    width: 28
-                    height: 28
-                    radius: 14
-                    color: favMa.containsMouse ? FolioTheme.hoverOverlay : "transparent"
-
-                    MaterialIcon {
-                        anchors.centerIn: parent
-                        iconName: "star"
-                        filled: !!(root.art && root.art.isFavorite)
-                        iconSize: 18
-                        color: (root.art && root.art.isFavorite) ? FolioTheme.favoriteStar : FolioTheme.onSurfaceVariant
-                    }
-
-                    MouseArea {
-                        id: favMa
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: libraryStore.toggleFavorite(root.artId)
-                    }
-                    ToolTip.visible: favMa.containsMouse
-                    ToolTip.text: (root.art && root.art.isFavorite) ? "お気に入りを解除" : "お気に入りに追加"
+                FolioIconButton {
+                    iconName: "star"
+                    filled: !!(root.art && root.art.isFavorite)
+                    iconSize: 18
+                    buttonSize: 28
+                    iconColor: (root.art && root.art.isFavorite) ? FolioTheme.favoriteStar : FolioTheme.onSurfaceVariant
+                    toolTipText: (root.art && root.art.isFavorite) ? "お気に入りを解除" : "お気に入りに追加"
+                    onClicked: libraryStore.toggleFavorite(root.artId)
                 }
 
-                Rectangle {
-                    width: 28
-                    height: 28
-                    radius: 14
-                    color: closeInspectorMa.containsMouse ? FolioTheme.hoverOverlay : "transparent"
-
-                    MaterialIcon {
-                        anchors.centerIn: parent
-                        iconName: "close"
-                        iconSize: 17
-                        color: FolioTheme.onSurfaceVariant
-                    }
-
-                    MouseArea {
-                        id: closeInspectorMa
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: libraryStore.inspectorVisible = false
-                    }
-                    ToolTip.visible: closeInspectorMa.containsMouse
-                    ToolTip.text: "インスペクタを閉じる"
+                FolioIconButton {
+                    iconName: "close"
+                    iconSize: 17
+                    buttonSize: 28
+                    iconColor: FolioTheme.onSurfaceVariant
+                    toolTipText: "インスペクタを閉じる (I)"
+                    onClicked: libraryStore.inspectorVisible = false
                 }
             }
 
@@ -174,32 +203,21 @@ Rectangle {
                     font.pixelSize: 12
                     color: FolioTheme.onSurfaceVariant
                 }
-                TextField {
+                DraftTextField {
                     id: titleField
-                    Layout.fillWidth: true
                     placeholderText: (text.length === 0 && !activeFocus) ? "無題" : ""
-                    topPadding: 8
-                    bottomPadding: 8
-                    leftPadding: 10
-                    rightPadding: 10
-                    font.pixelSize: 13
-                    color: FolioTheme.onSurface
-                    selectByMouse: true
-                    background: Rectangle {
-                        radius: 8
-                        color: FolioTheme.surfaceContainerLowest
-                        border.width: titleField.activeFocus ? 1.5 : 1
-                        border.color: titleField.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
-                    }
+                    onTextEdited: if (!root.syncingFields) root.titleDirty = true
                     onEditingFinished: {
-                        if (root.artId.length > 0 && text !== (root.art.title || "")) {
-                            libraryStore.updateSelectedTitle(text)
+                        if (root.titleDirty && root.boundArtId.length > 0) {
+                            root.titleDirty = false
+                            libraryStore.updateArtworkTitle(root.boundArtId, text)
                         }
                     }
                     Keys.onReturnPressed: {
-                        focus = false
                         editingFinished()
+                        root.exitFocusRequested()
                     }
+                    Keys.onEscapePressed: root.exitFocusRequested()
                 }
             }
 
@@ -212,32 +230,21 @@ Rectangle {
                     font.pixelSize: 12
                     color: FolioTheme.onSurfaceVariant
                 }
-                TextField {
+                DraftTextField {
                     id: artistField
-                    Layout.fillWidth: true
                     placeholderText: (text.length === 0 && !activeFocus) ? "作者名" : ""
-                    topPadding: 8
-                    bottomPadding: 8
-                    leftPadding: 10
-                    rightPadding: 10
-                    font.pixelSize: 13
-                    color: FolioTheme.onSurface
-                    selectByMouse: true
-                    background: Rectangle {
-                        radius: 8
-                        color: FolioTheme.surfaceContainerLowest
-                        border.width: artistField.activeFocus ? 1.5 : 1
-                        border.color: artistField.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
-                    }
+                    onTextEdited: if (!root.syncingFields) root.artistDirty = true
                     onEditingFinished: {
-                        if (root.artId.length > 0 && text !== (root.art.artist || "")) {
-                            libraryStore.updateSelectedArtist(text)
+                        if (root.artistDirty && root.boundArtId.length > 0) {
+                            root.artistDirty = false
+                            libraryStore.updateArtworkArtist(root.boundArtId, text)
                         }
                     }
                     Keys.onReturnPressed: {
-                        focus = false
                         editingFinished()
+                        root.exitFocusRequested()
                     }
+                    Keys.onEscapePressed: root.exitFocusRequested()
                 }
                 SingleValueSuggestionsRow {
                     Layout.fillWidth: true
@@ -245,8 +252,11 @@ Rectangle {
                     query: artistField.text
                     currentValue: artistField.text
                     onSelected: function(value) {
+                        root.syncingFields = true
                         artistField.text = value
-                        libraryStore.updateSelectedArtist(value)
+                        root.syncingFields = false
+                        root.artistDirty = false
+                        libraryStore.updateArtworkArtist(root.boundArtId, value)
                     }
                 }
             }
@@ -266,7 +276,7 @@ Rectangle {
                     }
                     Rectangle {
                         Layout.fillWidth: true
-                        height: 36
+                        Layout.preferredHeight: 36
                         radius: 8
                         color: FolioTheme.surfaceContainer
                         border.width: 1
@@ -278,14 +288,14 @@ Rectangle {
                             spacing: 2
                             SegmentedButton {
                                 Layout.fillWidth: true
-                                label: "オリジナル"
-                                active: root.art && root.art.workKind === "original"
+                                text: "オリジナル"
+                                active: !!(root.art && root.art.workKind === "original")
                                 onClicked: libraryStore.updateSelectedWorkKind("original")
                             }
                             SegmentedButton {
                                 Layout.fillWidth: true
-                                label: "二次創作"
-                                active: root.art && root.art.workKind === "derivative"
+                                text: "二次創作"
+                                active: !!(root.art && root.art.workKind === "derivative")
                                 onClicked: libraryStore.updateSelectedWorkKind("derivative")
                             }
                         }
@@ -302,7 +312,7 @@ Rectangle {
                     }
                     Rectangle {
                         Layout.fillWidth: true
-                        height: 36
+                        Layout.preferredHeight: 36
                         radius: 8
                         color: FolioTheme.surfaceContainer
                         border.width: 1
@@ -314,14 +324,14 @@ Rectangle {
                             spacing: 2
                             SegmentedButton {
                                 Layout.fillWidth: true
-                                label: "イラスト"
+                                text: "イラスト"
                                 active: !root.art || root.art.mediaKind === "illustration"
                                 onClicked: libraryStore.updateSelectedMediaKind("illustration")
                             }
                             SegmentedButton {
                                 Layout.fillWidth: true
-                                label: "漫画"
-                                active: root.art && root.art.mediaKind === "manga"
+                                text: "漫画"
+                                active: !!(root.art && root.art.mediaKind === "manga")
                                 onClicked: libraryStore.updateSelectedMediaKind("manga")
                             }
                         }
@@ -338,32 +348,21 @@ Rectangle {
                     font.pixelSize: 12
                     color: FolioTheme.onSurfaceVariant
                 }
-                TextField {
+                DraftTextField {
                     id: seriesField
-                    Layout.fillWidth: true
                     placeholderText: (text.length === 0 && !activeFocus) ? "原作名 / シリーズ名" : ""
-                    topPadding: 8
-                    bottomPadding: 8
-                    leftPadding: 10
-                    rightPadding: 10
-                    font.pixelSize: 13
-                    color: FolioTheme.onSurface
-                    selectByMouse: true
-                    background: Rectangle {
-                        radius: 8
-                        color: FolioTheme.surfaceContainerLowest
-                        border.width: seriesField.activeFocus ? 1.5 : 1
-                        border.color: seriesField.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
-                    }
+                    onTextEdited: if (!root.syncingFields) root.seriesDirty = true
                     onEditingFinished: {
-                        if (root.artId.length > 0 && text !== (root.art.sourceSeries || "")) {
-                            libraryStore.updateSelectedSourceSeries(text)
+                        if (root.seriesDirty && root.boundArtId.length > 0) {
+                            root.seriesDirty = false
+                            libraryStore.updateArtworkSourceSeries(root.boundArtId, text)
                         }
                     }
                     Keys.onReturnPressed: {
-                        focus = false
                         editingFinished()
+                        root.exitFocusRequested()
                     }
+                    Keys.onEscapePressed: root.exitFocusRequested()
                 }
                 SingleValueSuggestionsRow {
                     Layout.fillWidth: true
@@ -371,8 +370,11 @@ Rectangle {
                     query: seriesField.text
                     currentValue: seriesField.text
                     onSelected: function(value) {
+                        root.syncingFields = true
                         seriesField.text = value
-                        libraryStore.updateSelectedSourceSeries(value)
+                        root.syncingFields = false
+                        root.seriesDirty = false
+                        libraryStore.updateArtworkSourceSeries(root.boundArtId, value)
                     }
                 }
             }
@@ -387,10 +389,8 @@ Rectangle {
                 allowSelectFilter: true
                 onAddRequested: function(token) { libraryStore.addCharacterToSelected(token) }
                 onRemoveRequested: function(token) { libraryStore.removeCharacterFromSelected(token) }
-                onSelectRequested: function(token) {
-                    libraryStore.closeArtwork()
-                    libraryStore.navigateToFilter("character", token)
-                }
+                onSelectRequested: function(token) { libraryStore.navigateToFilter("character", token) }
+                onExitFocusRequested: root.exitFocusRequested()
             }
 
             // Tags
@@ -403,15 +403,13 @@ Rectangle {
                 allowSelectFilter: true
                 onAddRequested: function(token) { libraryStore.addTagToSelected(token) }
                 onRemoveRequested: function(token) { libraryStore.removeTagFromSelected(token) }
-                onSelectRequested: function(token) {
-                    libraryStore.closeArtwork()
-                    libraryStore.navigateToFilter("tag", token)
-                }
+                onSelectRequested: function(token) { libraryStore.navigateToFilter("tag", token) }
+                onExitFocusRequested: root.exitFocusRequested()
             }
 
             Rectangle {
                 Layout.fillWidth: true
-                height: 1
+                Layout.preferredHeight: 1
                 color: FolioTheme.outlineVariant
                 Layout.topMargin: 4
             }
@@ -428,9 +426,10 @@ Rectangle {
                 Repeater {
                     model: root.links
                     delegate: Rectangle {
+                        id: linkRow
                         required property var modelData
                         Layout.fillWidth: true
-                        height: 36
+                        Layout.preferredHeight: 36
                         radius: 8
                         color: FolioTheme.surfaceContainerLowest
                         border.width: 1
@@ -443,14 +442,14 @@ Rectangle {
                             spacing: 6
 
                             Rectangle {
-                                width: platLbl.implicitWidth + 10
-                                height: 20
+                                Layout.preferredWidth: platLbl.implicitWidth + 10
+                                Layout.preferredHeight: 20
                                 radius: 4
                                 color: FolioTheme.surfaceContainerHigh
                                 Text {
                                     id: platLbl
                                     anchors.centerIn: parent
-                                    text: modelData.platformName || "WEB"
+                                    text: linkRow.modelData.platformName || "WEB"
                                     font.pixelSize: 10
                                     font.weight: Font.Medium
                                     color: FolioTheme.onSurfaceVariant
@@ -458,58 +457,39 @@ Rectangle {
                             }
 
                             Text {
-                                text: (modelData.label && modelData.label.length > 0) ? modelData.label : modelData.urlString
+                                text: (linkRow.modelData.label && linkRow.modelData.label.length > 0) ? linkRow.modelData.label : linkRow.modelData.urlString
                                 font.pixelSize: 12
-                                color: modelData.valid ? FolioTheme.focusAccent : FolioTheme.onSurfaceVariant
+                                color: linkRow.modelData.valid ? FolioTheme.focusAccent : FolioTheme.onSurfaceVariant
                                 elide: Text.ElideMiddle
                                 Layout.fillWidth: true
 
                                 MouseArea {
                                     anchors.fill: parent
-                                    cursorShape: modelData.valid ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                    enabled: !!modelData.valid
-                                    onClicked: libraryStore.openExternalUrl(modelData.urlString)
+                                    cursorShape: linkRow.modelData.valid ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                    enabled: !!linkRow.modelData.valid
+                                    onClicked: libraryStore.openExternalUrl(linkRow.modelData.urlString)
                                 }
                             }
 
-                            Rectangle {
-                                width: 24
-                                height: 24
-                                radius: 12
-                                color: copyLinkMa.containsMouse ? FolioTheme.hoverOverlay : "transparent"
-                                MaterialIcon {
-                                    anchors.centerIn: parent
-                                    iconName: "content_copy"
-                                    iconSize: 14
-                                    color: FolioTheme.onSurfaceVariant
-                                }
-                                MouseArea {
-                                    id: copyLinkMa
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: libraryStore.copyToClipboard(modelData.urlString)
+                            FolioIconButton {
+                                iconName: "content_copy"
+                                iconSize: 14
+                                buttonSize: 24
+                                iconColor: FolioTheme.onSurfaceVariant
+                                toolTipText: "URL をコピー"
+                                onClicked: {
+                                    libraryStore.copyToClipboard(linkRow.modelData.urlString)
+                                    libraryStore.notifyToast("リンクをコピーしました", false)
                                 }
                             }
 
-                            Rectangle {
-                                width: 24
-                                height: 24
-                                radius: 12
-                                color: delLinkMa.containsMouse ? FolioTheme.hoverOverlay : "transparent"
-                                MaterialIcon {
-                                    anchors.centerIn: parent
-                                    iconName: "close"
-                                    iconSize: 14
-                                    color: FolioTheme.onSurfaceVariant
-                                }
-                                MouseArea {
-                                    id: delLinkMa
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: libraryStore.removeSourceLinkFromSelected(modelData.id)
-                                }
+                            FolioIconButton {
+                                iconName: "close"
+                                iconSize: 14
+                                buttonSize: 24
+                                iconColor: FolioTheme.onSurfaceVariant
+                                toolTipText: "リンクを削除"
+                                onClicked: libraryStore.removeSourceLinkFromSelected(linkRow.modelData.id)
                             }
                         }
                     }
@@ -532,13 +512,16 @@ Rectangle {
                             border.width: newLinkUrlField.activeFocus ? 1.5 : 1
                             border.color: newLinkUrlField.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
                         }
-                        Keys.onReturnPressed: addLinkBtn.clicked()
+                        Keys.onReturnPressed: {
+                            if (addLinkBtn.enabled) addLinkBtn.clicked()
+                        }
+                        Keys.onEscapePressed: root.exitFocusRequested()
                     }
                     Button {
                         id: addLinkBtn
                         text: "追加"
                         font.pixelSize: 12
-                        implicitHeight: 34
+                        Layout.preferredHeight: 34
                         enabled: newLinkUrlField.text.trim().length > 0
                         onClicked: {
                             libraryStore.addSourceLinkToSelected(newLinkUrlField.text.trim(), "")
@@ -550,7 +533,7 @@ Rectangle {
 
             Rectangle {
                 Layout.fillWidth: true
-                height: 1
+                Layout.preferredHeight: 1
                 color: FolioTheme.outlineVariant
                 Layout.topMargin: 4
             }
@@ -561,88 +544,124 @@ Rectangle {
                 Layout.topMargin: 4
 
                 Text {
-                    text: "ページ (" + (root.pages ? root.pages.length : 0) + ")"
+                    text: "ページ (" + root.pageCount + ")"
                     font.pixelSize: 12
                     font.weight: Font.Medium
                     color: FolioTheme.onSurfaceVariant
                     Layout.fillWidth: true
                 }
 
-                Rectangle {
-                    height: 26
-                    width: addPageRow.implicitWidth + 14
-                    radius: 13
-                    color: addPageMa.containsMouse ? FolioTheme.surfaceContainerHigh : FolioTheme.surfaceContainer
-                    border.width: 1
-                    border.color: FolioTheme.outlineVariant
-
-                    Row {
-                        id: addPageRow
-                        anchors.centerIn: parent
-                        spacing: 4
-                        MaterialIcon {
-                            iconName: "add"
-                            iconSize: 14
-                            color: FolioTheme.onSurface
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                        Text {
-                            text: "ページを追加"
-                            font.pixelSize: 11
-                            color: FolioTheme.onSurface
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                    }
-
-                    MouseArea {
-                        id: addPageMa
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.addPagesRequested(root.artId)
-                    }
+                FolioPillButton {
+                    text: "ページを追加"
+                    iconName: "add"
+                    iconSize: 14
+                    buttonHeight: 26
+                    cornerRadius: 13
+                    sidePadding: 7
+                    onClicked: root.addPagesRequested(root.artId)
                 }
             }
 
+            Text {
+                visible: root.pageCount > 1
+                text: "左端のつまみをドラッグして並べ替えできます。削除は Ctrl+Z で元に戻せます。"
+                font.pixelSize: 10
+                color: FolioTheme.onSurfaceVariant
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+
             ColumnLayout {
+                id: pagesColumn
                 Layout.fillWidth: true
                 spacing: 6
+                readonly property real rowStride: 58
 
                 Repeater {
-                    model: root.pages
+                    model: libraryStore.selectedPagesModel
                     delegate: Rectangle {
-                        required property var modelData
+                        id: pageRow
                         required property int index
+                        required property string pageId
+                        required property string thumbUrl
+                        required property string originalFileName
+                        required property int pixelWidth
+                        required property int pixelHeight
+
                         Layout.fillWidth: true
-                        height: 52
+                        Layout.preferredHeight: 52
                         radius: 8
-                        readonly property bool isCurrent: index === libraryStore.currentPageIndex
+                        z: dragArea.drag.active || dragArea.pressed ? 10 : 0
+                        readonly property bool isCurrent: pageRow.index === libraryStore.currentPageIndex
+                        property real dragOffset: 0
                         color: isCurrent ? FolioTheme.primaryContainer : FolioTheme.surfaceContainerLowest
                         border.width: 1
                         border.color: isCurrent ? FolioTheme.focusAccent : FolioTheme.outlineVariant
+                        opacity: dragArea.pressed ? 0.85 : 1.0
+                        transform: Translate { y: pageRow.dragOffset }
 
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: libraryStore.jumpToPage(index)
+                            onClicked: libraryStore.jumpToPage(pageRow.index)
                         }
 
                         RowLayout {
                             anchors.fill: parent
                             anchors.margins: 6
-                            spacing: 8
+                            anchors.leftMargin: 2
+                            spacing: 6
+
+                            // Drag handle for reordering
+                            Item {
+                                visible: root.pageCount > 1
+                                Layout.preferredWidth: 16
+                                Layout.fillHeight: true
+                                MaterialIcon {
+                                    anchors.centerIn: parent
+                                    iconName: "drag_indicator"
+                                    iconSize: 16
+                                    color: FolioTheme.onSurfaceVariant
+                                }
+                                MouseArea {
+                                    id: dragArea
+                                    anchors.fill: parent
+                                    cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                    preventStealing: true
+                                    property real pressY: 0
+                                    onPressed: function(mouse) {
+                                        pressY = mapToItem(pagesColumn, mouse.x, mouse.y).y
+                                    }
+                                    onPositionChanged: function(mouse) {
+                                        if (!pressed) return
+                                        const y = mapToItem(pagesColumn, mouse.x, mouse.y).y
+                                        pageRow.dragOffset = y - pressY
+                                    }
+                                    onReleased: {
+                                        const delta = Math.round(pageRow.dragOffset / pagesColumn.rowStride)
+                                        const target = Math.max(0, Math.min(root.pageCount - 1, pageRow.index + delta))
+                                        pageRow.dragOffset = 0
+                                        if (target !== pageRow.index) {
+                                            libraryStore.moveSelectedPage(pageRow.index, target)
+                                        }
+                                    }
+                                    onCanceled: pageRow.dragOffset = 0
+                                }
+                            }
 
                             Rectangle {
-                                width: 38
-                                height: 38
+                                Layout.preferredWidth: 38
+                                Layout.preferredHeight: 38
                                 radius: 5
                                 clip: true
                                 color: FolioTheme.surfaceContainerHigh
                                 Image {
                                     anchors.fill: parent
-                                    source: modelData.thumbUrl
+                                    source: pageRow.thumbUrl
                                     fillMode: Image.PreserveAspectCrop
                                     asynchronous: true
+                                    sourceSize.width: 96
+                                    sourceSize.height: 96
                                 }
                             }
 
@@ -652,15 +671,15 @@ Rectangle {
                                 RowLayout {
                                     spacing: 4
                                     Text {
-                                        text: (index + 1) + "ページ"
+                                        text: (pageRow.index + 1) + "ページ"
                                         font.pixelSize: 12
-                                        font.weight: isCurrent ? Font.Medium : Font.Normal
+                                        font.weight: pageRow.isCurrent ? Font.Medium : Font.Normal
                                         color: FolioTheme.onSurface
                                     }
                                     Rectangle {
-                                        visible: index === 0
-                                        height: 16
-                                        width: coverLbl.implicitWidth + 8
+                                        visible: pageRow.index === 0
+                                        Layout.preferredHeight: 16
+                                        Layout.preferredWidth: coverLbl.implicitWidth + 8
                                         radius: 4
                                         color: FolioTheme.surfaceContainerHigh
                                         Text {
@@ -673,7 +692,7 @@ Rectangle {
                                     }
                                 }
                                 Text {
-                                    text: (modelData.pixelWidth > 0 ? (modelData.pixelWidth + "x" + modelData.pixelHeight + " px") : modelData.originalFileName)
+                                    text: (pageRow.pixelWidth > 0 ? (pageRow.pixelWidth + "x" + pageRow.pixelHeight + " px") : pageRow.originalFileName)
                                     font.pixelSize: 10
                                     color: FolioTheme.onSurfaceVariant
                                     elide: Text.ElideRight
@@ -681,100 +700,48 @@ Rectangle {
                                 }
                             }
 
-                            // Cover button when not already index 0
-                            Rectangle {
-                                visible: index > 0
-                                width: 22
-                                height: 22
-                                radius: 11
-                                color: setCoverMa.containsMouse ? FolioTheme.hoverOverlay : "transparent"
-                                MaterialIcon {
-                                    anchors.centerIn: parent
-                                    iconName: "photo_album"
-                                    iconSize: 14
-                                    color: FolioTheme.onSurfaceVariant
-                                }
-                                MouseArea {
-                                    id: setCoverMa
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: libraryStore.setSelectedCoverPage(modelData.id)
-                                }
-                                ToolTip.visible: setCoverMa.containsMouse
-                                ToolTip.text: "表紙に設定"
+                            FolioIconButton {
+                                visible: pageRow.index > 0
+                                iconName: "photo_album"
+                                iconSize: 14
+                                buttonSize: 22
+                                iconColor: FolioTheme.onSurfaceVariant
+                                toolTipText: "表紙に設定"
+                                onClicked: libraryStore.setSelectedCoverPage(pageRow.pageId)
                             }
 
-                            // Move up
-                            Rectangle {
-                                visible: root.pages.length > 1
-                                width: 22
-                                height: 22
-                                radius: 11
-                                opacity: index > 0 ? 1.0 : 0.3
-                                color: upMa.containsMouse ? FolioTheme.hoverOverlay : "transparent"
-                                MaterialIcon {
-                                    anchors.centerIn: parent
-                                    iconName: "keyboard_arrow_up"
-                                    iconSize: 16
-                                    color: FolioTheme.onSurfaceVariant
-                                }
-                                MouseArea {
-                                    id: upMa
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    enabled: index > 0
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: libraryStore.moveSelectedPage(index, index - 1)
-                                }
+                            FolioIconButton {
+                                visible: root.pageCount > 1
+                                enabled: pageRow.index > 0
+                                iconName: "keyboard_arrow_up"
+                                iconSize: 16
+                                buttonSize: 22
+                                iconColor: FolioTheme.onSurfaceVariant
+                                toolTipText: "上へ移動"
+                                onClicked: libraryStore.moveSelectedPage(pageRow.index, pageRow.index - 1)
                             }
 
-                            // Move down
-                            Rectangle {
-                                visible: root.pages.length > 1
-                                width: 22
-                                height: 22
-                                radius: 11
-                                opacity: index + 1 < root.pages.length ? 1.0 : 0.3
-                                color: downMa.containsMouse ? FolioTheme.hoverOverlay : "transparent"
-                                MaterialIcon {
-                                    anchors.centerIn: parent
-                                    iconName: "keyboard_arrow_down"
-                                    iconSize: 16
-                                    color: FolioTheme.onSurfaceVariant
-                                }
-                                MouseArea {
-                                    id: downMa
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    enabled: index + 1 < root.pages.length
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: libraryStore.moveSelectedPage(index, index + 1)
-                                }
+                            FolioIconButton {
+                                visible: root.pageCount > 1
+                                enabled: pageRow.index + 1 < root.pageCount
+                                iconName: "keyboard_arrow_down"
+                                iconSize: 16
+                                buttonSize: 22
+                                iconColor: FolioTheme.onSurfaceVariant
+                                toolTipText: "下へ移動"
+                                onClicked: libraryStore.moveSelectedPage(pageRow.index, pageRow.index + 1)
                             }
 
-                            // Remove page
-                            Rectangle {
-                                visible: root.pages.length > 1
-                                width: 22
-                                height: 22
-                                radius: 11
-                                color: rmPageMa.containsMouse ? FolioTheme.hoverOverlay : "transparent"
-                                MaterialIcon {
-                                    anchors.centerIn: parent
-                                    iconName: "close"
-                                    iconSize: 14
-                                    color: FolioTheme.danger
-                                }
-                                MouseArea {
-                                    id: rmPageMa
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: libraryStore.removeSelectedPage(modelData.id)
-                                }
-                                ToolTip.visible: rmPageMa.containsMouse
-                                ToolTip.text: "このページを削除"
+                            // Remove page (separated from move buttons; undo via toast / Ctrl+Z)
+                            FolioIconButton {
+                                visible: root.pageCount > 1
+                                Layout.leftMargin: 6
+                                iconName: "delete_outline"
+                                iconSize: 15
+                                buttonSize: 22
+                                iconColor: FolioTheme.danger
+                                toolTipText: "このページを削除（元に戻せます）"
+                                onClicked: libraryStore.removeSelectedPage(pageRow.pageId)
                             }
                         }
                     }
@@ -783,7 +750,7 @@ Rectangle {
 
             Rectangle {
                 Layout.fillWidth: true
-                height: 1
+                Layout.preferredHeight: 1
                 color: FolioTheme.outlineVariant
                 Layout.topMargin: 4
             }
@@ -815,6 +782,7 @@ Rectangle {
                     Repeater {
                         model: (root.art && root.art.colorTags) ? root.art.colorTags : []
                         delegate: Rectangle {
+                            id: colorChip
                             required property string modelData
                             height: 22
                             width: cLbl.implicitWidth + 14
@@ -825,7 +793,7 @@ Rectangle {
                             Text {
                                 id: cLbl
                                 anchors.centerIn: parent
-                                text: modelData
+                                text: colorChip.modelData
                                 font.pixelSize: 11
                                 color: FolioTheme.onSurfaceVariant
                             }
@@ -842,6 +810,7 @@ Rectangle {
                     Repeater {
                         model: (root.art && root.art.aiLabels) ? root.art.aiLabels : []
                         delegate: Rectangle {
+                            id: aiChip
                             required property string modelData
                             height: 22
                             width: aiLbl.implicitWidth + 14
@@ -850,7 +819,7 @@ Rectangle {
                             Text {
                                 id: aiLbl
                                 anchors.centerIn: parent
-                                text: modelData
+                                text: aiChip.modelData
                                 font.pixelSize: 11
                                 color: FolioTheme.onPrimaryContainer
                             }
@@ -858,48 +827,21 @@ Rectangle {
                     }
                 }
 
-                Rectangle {
+                FolioPillButton {
                     Layout.fillWidth: true
-                    height: 36
-                    radius: 8
-                    readonly property bool canSimilar: !!(root.art && root.art.canFindSimilar)
-                    opacity: canSimilar ? 1.0 : 0.45
-                    color: simBtnMa.containsMouse && canSimilar ? FolioTheme.surfaceContainerHigh : FolioTheme.surfaceContainerLowest
-                    border.width: 1
-                    border.color: FolioTheme.outlineVariant
-
-                    Row {
-                        anchors.centerIn: parent
-                        spacing: 6
-                        MaterialIcon {
-                            iconName: "filter_none"
-                            iconSize: 15
-                            color: FolioTheme.onSurface
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                        Text {
-                            text: "似たイラストを探す"
-                            font.pixelSize: 12
-                            font.weight: Font.Medium
-                            color: FolioTheme.onSurface
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                    }
-
-                    MouseArea {
-                        id: simBtnMa
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        enabled: parent.canSimilar
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: libraryStore.findSimilarArtworks(root.artId)
-                    }
+                    buttonHeight: 36
+                    text: "似たイラストを探す"
+                    iconName: "filter_none"
+                    iconSize: 15
+                    containerColor: FolioTheme.surfaceContainerLowest
+                    enabled: !!(root.art && root.art.canFindSimilar)
+                    onClicked: libraryStore.findSimilarArtworks(root.artId)
                 }
             }
 
             Rectangle {
                 Layout.fillWidth: true
-                height: 1
+                Layout.preferredHeight: 1
                 color: FolioTheme.outlineVariant
                 Layout.topMargin: 4
             }
@@ -924,16 +866,22 @@ Rectangle {
                     border.width: noteArea.activeFocus ? 1.5 : 1
                     border.color: noteArea.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
                 }
+                onTextChanged: if (!root.syncingFields && activeFocus) root.noteDirty = true
                 onEditingFinished: {
-                    if (root.artId.length > 0 && text !== (root.art.note || "")) {
-                        libraryStore.updateSelectedNote(text)
+                    if (root.noteDirty && root.boundArtId.length > 0) {
+                        root.noteDirty = false
+                        libraryStore.updateArtworkNote(root.boundArtId, text)
                     }
+                }
+                Keys.onEscapePressed: {
+                    editingFinished()
+                    root.exitFocusRequested()
                 }
             }
 
             Rectangle {
                 Layout.fillWidth: true
-                height: 1
+                Layout.preferredHeight: 1
                 color: FolioTheme.outlineVariant
                 Layout.topMargin: 8
             }
@@ -944,46 +892,22 @@ Rectangle {
                 spacing: 8
                 Layout.topMargin: 4
 
-                Rectangle {
+                FolioPillButton {
                     visible: root.confirmDeleteId !== root.artId
                     Layout.fillWidth: true
-                    height: 36
-                    radius: 8
-                    color: delBtnMa.containsMouse ? Qt.rgba(FolioTheme.danger.r, FolioTheme.danger.g, FolioTheme.danger.b, 0.12) : "transparent"
-                    border.width: 1
-                    border.color: Qt.rgba(FolioTheme.danger.r, FolioTheme.danger.g, FolioTheme.danger.b, 0.45)
-
-                    Row {
-                        anchors.centerIn: parent
-                        spacing: 6
-                        MaterialIcon {
-                            iconName: "delete_outline"
-                            iconSize: 16
-                            color: FolioTheme.danger
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                        Text {
-                            text: "この作品を削除"
-                            font.pixelSize: 12
-                            font.weight: Font.Medium
-                            color: FolioTheme.danger
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                    }
-
-                    MouseArea {
-                        id: delBtnMa
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.confirmDeleteId = root.artId
-                    }
+                    buttonHeight: 36
+                    text: "この作品を削除"
+                    iconName: "delete_outline"
+                    containerColor: "transparent"
+                    hoverContainerColor: Qt.rgba(FolioTheme.danger.r, FolioTheme.danger.g, FolioTheme.danger.b, 0.12)
+                    borderColor: Qt.rgba(FolioTheme.danger.r, FolioTheme.danger.g, FolioTheme.danger.b, 0.45)
+                    onClicked: root.confirmDeleteId = root.artId
                 }
 
                 Rectangle {
                     visible: root.confirmDeleteId === root.artId
                     Layout.fillWidth: true
-                    implicitHeight: confirmCol.implicitHeight + 20
+                    Layout.preferredHeight: confirmCol.implicitHeight + 20
                     radius: 8
                     color: FolioTheme.surfaceContainerLowest
                     border.width: 1
@@ -996,7 +920,7 @@ Rectangle {
                         spacing: 8
 
                         Text {
-                            text: "この作品をライブラリから完全に削除しますか？"
+                            text: "この作品をゴミ箱に移動しますか？（30日以内なら復元できます）"
                             font.pixelSize: 12
                             color: FolioTheme.onSurface
                             wrapMode: Text.WordWrap
@@ -1018,7 +942,7 @@ Rectangle {
                                 font.pixelSize: 12
                                 palette.buttonText: FolioTheme.danger
                                 onClicked: {
-                                    var target = root.artId
+                                    const target = root.artId
                                     root.confirmDeleteId = ""
                                     libraryStore.deleteArtwork(target)
                                 }

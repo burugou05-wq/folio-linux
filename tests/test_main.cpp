@@ -25,6 +25,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUrl>
@@ -239,6 +240,8 @@ private slots:
     void testLibrarySyncEngineThreeWay();
     void testColorProfileSemanticSearchAndSentencePiece();
     void testAppUpdaterAndLibraryStore();
+    void testIncrementalModelsTrashAndUndo();
+    void testFieldSearchSyntax();
 };
 
 void FolioTest::testUuidAndDateCodec() {
@@ -745,6 +748,136 @@ void FolioTest::testAppUpdaterAndLibraryStore() {
 
     store.deleteArtwork(artId);
     QCOMPARE(store.totalArtworkCount(), 0);
+}
+
+void FolioTest::testIncrementalModelsTrashAndUndo() {
+    QTemporaryDir storeDir;
+    QVERIFY(storeDir.isValid());
+    QList<QUrl> urls;
+    for (int i = 0; i < 3; ++i) {
+        const QString p = storeDir.filePath(QStringLiteral("img%1.png").arg(i));
+        QVERIFY(writeSolidImageFile(p, 24, 24, QColor(40 * i, 80, 120)));
+        urls.append(QUrl::fromLocalFile(p));
+    }
+
+    LibraryStore store(storeDir.filePath(QStringLiteral("data")));
+    QCOMPARE(store.storage().rootDir(), storeDir.filePath(QStringLiteral("data")));
+
+    // Appending to a pending import must keep existing paths (no replacement)
+    QVERIFY(store.prepareImportFromUrls({urls.at(0)}));
+    QVERIFY(store.appendPendingImportFromUrls({urls.at(1), urls.at(0)}));
+    QCOMPARE(store.pendingImportPaths().size(), 2);
+    QVERIFY(store.commitPendingImport(false, {}, QStringLiteral("A"), QStringLiteral("original"),
+        QStringLiteral("illustration"), {}, {}, {QStringLiteral("t1")}, {}, {}, {}));
+    QCOMPARE(store.totalArtworkCount(), 2);
+    QCOMPARE(store.allTagsVariant().size(), 1);
+
+    QVERIFY(store.prepareImportFromUrls({urls.at(2)}));
+    QVERIFY(store.commitPendingImport(true, QStringLiteral("Third"), QStringLiteral("B"), QStringLiteral("original"),
+        QStringLiteral("illustration"), {}, {}, {}, {}, {}, {}));
+    QCOMPARE(store.totalArtworkCount(), 3);
+    store.closeArtwork();
+
+    // Opening/closing artworks and toggling favorites must not reset the grid model
+    ArtworkListModel* model = store.filteredModel();
+    QSignalSpy resetSpy(model, &QAbstractItemModel::modelReset);
+    QSignalSpy dataSpy(model, &QAbstractItemModel::dataChanged);
+    const QString firstId = model->artworkIdAt(0);
+    store.openArtwork(firstId);
+    store.closeArtwork();
+    store.toggleFavorite(firstId);
+    QCOMPARE(resetSpy.count(), 0);
+    QVERIFY(dataSpy.count() >= 1);
+    QCOMPARE(model->artworkIdAt(0), firstId);
+    QCOMPARE(store.favoritesCount(), 1);
+
+    // Undo restores the previous favorite state
+    QVERIFY(store.canUndo());
+    QVERIFY(store.undo());
+    QCOMPARE(store.favoritesCount(), 0);
+
+    // Page model: removal is undoable and diff-updated
+    store.openArtwork(firstId);
+    store.appendPagesFromUrls({urls.at(2)}, firstId);
+    ArtworkPageListModel* pages = store.selectedPagesModel();
+    QCOMPARE(pages->count(), 2);
+    QSignalSpy pageResetSpy(pages, &QAbstractItemModel::modelReset);
+    const QString removedPageId = pages->pageIdAt(1);
+    store.removeSelectedPage(removedPageId);
+    QCOMPARE(pages->count(), 1);
+    QVERIFY(store.undo());
+    QCOMPARE(pages->count(), 2);
+    QCOMPARE(pages->pageIdAt(1), removedPageId);
+    QCOMPARE(pageResetSpy.count(), 0);
+    QVERIFY(QFileInfo::exists(store.storage().filePathForPage(store.artworks().at(0).pages.last())));
+
+    // Delete moves to trash; undo and restore bring it back with files intact
+    store.deleteArtwork(firstId);
+    QCOMPARE(store.totalArtworkCount(), 2);
+    QCOMPARE(store.trashCount(), 1);
+    QVERIFY(store.undo());
+    QCOMPARE(store.totalArtworkCount(), 3);
+    QCOMPARE(store.trashCount(), 0);
+    QVERIFY(QFileInfo::exists(store.storage().filePathForPage(store.artworks().at(0).pages.first())));
+
+    store.deleteArtwork(firstId);
+    QCOMPARE(store.trashCount(), 1);
+    store.restoreFromTrash(firstId);
+    QCOMPARE(store.trashCount(), 0);
+    QCOMPARE(store.totalArtworkCount(), 3);
+
+    // Batch delete + undo, then permanent removal via emptyTrash
+    QStringList allIds;
+    for (const auto& a : store.artworks()) allIds.append(a.id);
+    store.batchDeleteArtworks(allIds.mid(0, 2));
+    QCOMPARE(store.totalArtworkCount(), 1);
+    QCOMPARE(store.trashCount(), 2);
+    QVERIFY(store.undo());
+    QCOMPARE(store.totalArtworkCount(), 3);
+    QCOMPARE(store.trashCount(), 0);
+
+    store.batchEditMetadata(allIds, QStringLiteral("Batched"), true, {}, false, {}, false, {}, false, {QStringLiteral("bt")}, {});
+    for (const auto& a : store.artworks()) {
+        QCOMPARE(a.artist, QStringLiteral("Batched"));
+        QVERIFY(a.tags.contains(QStringLiteral("bt")));
+    }
+
+    store.deleteArtwork(allIds.last());
+    store.emptyTrash();
+    QCOMPARE(store.trashCount(), 0);
+    QCOMPARE(store.totalArtworkCount(), 2);
+
+    // Trash persists across reloads
+    store.deleteArtwork(store.artworks().first().id);
+    LibraryStore reloaded(storeDir.filePath(QStringLiteral("data")));
+    QCOMPARE(reloaded.trashCount(), 1);
+    QCOMPARE(reloaded.totalArtworkCount(), 1);
+}
+
+void FolioTest::testFieldSearchSyntax() {
+    const auto parsed = SemanticSearchEngine::parseQuery(QStringLiteral("tag:風景 artist:\"Alice B\" 夜"));
+    QCOMPARE(parsed.fieldFilters.size(), 2);
+    QCOMPARE(parsed.fieldFilters.at(0).field, QStringLiteral("tag"));
+    QCOMPARE(parsed.fieldFilters.at(1).value, QStringLiteral("alice b"));
+    QCOMPARE(parsed.freeText, QStringLiteral("夜"));
+
+    Artwork a;
+    a.id = FolioUuid::create();
+    a.title = QStringLiteral("夜の港");
+    a.artist = QStringLiteral("Alice B");
+    a.tags = {QStringLiteral("風景")};
+    Artwork b;
+    b.id = FolioUuid::create();
+    b.title = QStringLiteral("夜の森");
+    b.artist = QStringLiteral("Bob");
+    b.tags = {QStringLiteral("風景")};
+
+    SemanticSearchEngine engine;
+    const auto onlyField = engine.unifiedSearch(QStringLiteral("tag:風景"), {a, b});
+    QCOMPARE(onlyField.size(), 2);
+    const auto combined = engine.unifiedSearch(QStringLiteral("artist:alice 夜"), {a, b});
+    QCOMPARE(combined.size(), 1);
+    QCOMPARE(combined.first().artwork.id, a.id);
 }
 
 QTEST_MAIN(FolioTest)

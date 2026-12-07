@@ -32,6 +32,11 @@ public:
 
     void setItems(QVector<ArtworkSearchResult> results, QString rootDataDir);
 
+    Q_INVOKABLE int indexOfArtworkId(const QString& artworkId) const;
+    Q_INVOKABLE QString artworkIdAt(int row) const;
+    Q_INVOKABLE QStringList artworkIdsInRange(int fromRow, int toRow) const;
+    Q_INVOKABLE QStringList allArtworkIds() const;
+
 private:
     QVector<ArtworkSearchResult> m_results;
     QString m_rootDataDir;

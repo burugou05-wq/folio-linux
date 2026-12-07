@@ -20,7 +20,6 @@ pkgbase = folio-linux-bin
 	depends = hicolor-icon-theme
 	optdepends = onnxruntime: on-device Japanese CLIP visual and semantic search inference
 	optdepends = qt6-avif-image-plugin: alternative Qt6 AVIF plugin (AUR)
-	optdepends = ttf-material-symbols-variable: Material Symbols Rounded UI icon font
 	provides = folio-linux
 	conflicts = folio-linux
 	conflicts = folio-linux-git

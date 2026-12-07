@@ -1,5 +1,6 @@
 <RCC>
     <qresource prefix="/">
         <file>icons/folio-linux.svg</file>
+        <file>fonts/MaterialSymbolsRounded.ttf</file>
     </qresource>
 </RCC>

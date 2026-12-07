@@ -1,29 +1,47 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.Material
 import QtQuick.Layouts
 import QtWebEngine
 
-Dialog {
+Window {
     id: root
     title: "pixiv アカウント連携"
-    modal: true
-    anchors.centerIn: Overlay.overlay
-    width: Math.min(parent ? parent.width - 48 : 760, 760)
-    height: Math.min(parent ? parent.height - 48 : 660, 660)
-    padding: 0
-    closePolicy: Dialog.CloseOnEscape
+    flags: Qt.Dialog
+    modality: Qt.WindowModal
+    width: 760
+    height: 660
+    minimumWidth: 540
+    minimumHeight: 460
+    color: FolioTheme.surfaceContainerLow
+
+    Material.theme: FolioTheme.darkMode ? Material.Dark : Material.Light
+    Material.accent: FolioTheme.focusAccent
 
     property int activeTabIndex: 0 // 0 = Embedded Browser, 1 = Manual PHPSESSID
     property bool hasOpened: false
 
-    onOpened: {
+    function open() {
         hasOpened = true
+        show()
+        raise()
+        requestActivate()
         if (webLoader.item) {
             libraryStore.pixivAuthService.attachWebProfile(webLoader.item.profileObj)
             if (activeTabIndex === 0 && !libraryStore.pixivAuthService.signedIn) {
                 webLoader.item.loadLogin()
             }
         }
+    }
+
+    function accept() { close() }
+    function reject() { close() }
+
+    Shortcut {
+        sequence: "Escape"
+        onActivated: root.close()
     }
 
     Connections {
@@ -35,20 +53,14 @@ Dialog {
         }
     }
 
-    background: Rectangle {
-        radius: 16
-        color: FolioTheme.surfaceContainerLow
-        border.width: 1
-        border.color: FolioTheme.outlineVariant
-    }
-
-    contentItem: ColumnLayout {
+    ColumnLayout {
+        anchors.fill: parent
         spacing: 0
 
         // Header
         Rectangle {
             Layout.fillWidth: true
-            height: 52
+            Layout.preferredHeight: 52
             color: "transparent"
 
             RowLayout {
@@ -66,8 +78,8 @@ Dialog {
 
                 // Status badge
                 Rectangle {
-                    height: 24
-                    width: statusRow.implicitWidth + 16
+                    Layout.preferredHeight: 24
+                    Layout.preferredWidth: statusRow.implicitWidth + 16
                     radius: 12
                     color: libraryStore.pixivAuthService.signedIn
                         ? Qt.rgba(FolioTheme.success.r, FolioTheme.success.g, FolioTheme.success.b, 0.14)
@@ -97,24 +109,13 @@ Dialog {
                     }
                 }
 
-                Rectangle {
-                    width: 30
-                    height: 30
-                    radius: 15
-                    color: closePxMa.containsMouse ? FolioTheme.hoverOverlay : "transparent"
-                    MaterialIcon {
-                        anchors.centerIn: parent
-                        iconName: "close"
-                        iconSize: 18
-                        color: FolioTheme.onSurfaceVariant
-                    }
-                    MouseArea {
-                        id: closePxMa
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.accept()
-                    }
+                FolioIconButton {
+                    iconName: "close"
+                    iconSize: 18
+                    buttonSize: 30
+                    iconColor: FolioTheme.onSurfaceVariant
+                    toolTipText: "閉じる"
+                    onClicked: root.close()
                 }
             }
 
@@ -132,7 +133,7 @@ Dialog {
             Layout.fillWidth: true
             Layout.margins: 14
             Layout.bottomMargin: 8
-            height: 38
+            Layout.preferredHeight: 38
             radius: 8
             color: FolioTheme.surfaceContainer
             border.width: 1
@@ -148,23 +149,24 @@ Dialog {
                         { idx: 1, label: "PHPSESSID を手動入力" }
                     ]
                     delegate: Rectangle {
+                        id: tabBtn
                         required property var modelData
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         radius: 6
-                        readonly property bool active: root.activeTabIndex === modelData.idx
+                        readonly property bool active: root.activeTabIndex === tabBtn.modelData.idx
                         color: active ? FolioTheme.surfaceContainerLowest : "transparent"
                         Text {
                             anchors.centerIn: parent
-                            text: modelData.label
+                            text: tabBtn.modelData.label
                             font.pixelSize: 12
-                            font.weight: active ? Font.Medium : Font.Normal
-                            color: active ? FolioTheme.onSurface : FolioTheme.onSurfaceVariant
+                            font.weight: tabBtn.active ? Font.Medium : Font.Normal
+                            color: tabBtn.active ? FolioTheme.onSurface : FolioTheme.onSurfaceVariant
                         }
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: root.activeTabIndex = modelData.idx
+                            onClicked: root.activeTabIndex = tabBtn.modelData.idx
                         }
                     }
                 }
@@ -272,8 +274,8 @@ Dialog {
                 background: Rectangle {
                     radius: 8
                     color: FolioTheme.surfaceContainerLowest
-                    border.width: parent.activeFocus ? 1.5 : 1
-                    border.color: parent.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
+                    border.width: manualSessionField.activeFocus ? 1.5 : 1
+                    border.color: manualSessionField.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
                 }
             }
 
@@ -302,7 +304,7 @@ Dialog {
         // Footer
         Rectangle {
             Layout.fillWidth: true
-            height: 52
+            Layout.preferredHeight: 52
             color: FolioTheme.surfaceContainer
 
             Rectangle {
@@ -329,7 +331,7 @@ Dialog {
 
                 Button {
                     text: "完了"
-                    onClicked: root.accept()
+                    onClicked: root.close()
                 }
             }
         }

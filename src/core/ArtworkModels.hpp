@@ -46,7 +46,13 @@ enum class SortOrder {
 
 enum class ViewerLayoutMode {
     VerticalScroll,
-    SinglePage
+    SinglePage,
+    TwoPage
+};
+
+enum class ReadingDirection {
+    Ltr,
+    Rtl
 };
 
 enum class SidebarFilterType {
@@ -58,7 +64,8 @@ enum class SidebarFilterType {
     Tag,
     Character,
     Artist,
-    Series
+    Series,
+    Trash
 };
 
 struct SidebarFilter {
@@ -94,6 +101,9 @@ SortOrder sortOrderFromString(const QString& raw);
 
 QString viewerLayoutToString(ViewerLayoutMode mode);
 ViewerLayoutMode viewerLayoutFromString(const QString& raw);
+
+QString readingDirectionToString(ReadingDirection dir);
+ReadingDirection readingDirectionFromString(const QString& raw);
 
 struct SourceLink {
     QString id;
@@ -305,6 +315,16 @@ struct ArtworkSearchResult {
 struct CountedItem {
     QString name;
     int count = 0;
+
+    bool operator==(const CountedItem& other) const = default;
+};
+
+struct TrashedArtwork {
+    Artwork artwork;
+    QDateTime deletedAt;
+
+    QJsonObject toJson() const;
+    static std::optional<TrashedArtwork> fromJson(const QJsonObject& obj);
 };
 
 } // namespace folio

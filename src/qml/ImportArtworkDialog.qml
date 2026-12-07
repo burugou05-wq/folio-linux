@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -5,6 +7,7 @@ import QtQuick.Layouts
 Dialog {
     id: root
     title: "作品を取り込む"
+    header: null
     modal: true
     anchors.centerIn: Overlay.overlay
     width: Math.min(parent ? parent.width - 48 : 680, 680)
@@ -41,6 +44,7 @@ Dialog {
     }
 
     onOpened: resetDraftsFromPending()
+    onRejected: libraryStore.clearPendingImport()
 
     Connections {
         target: libraryStore
@@ -64,7 +68,7 @@ Dialog {
         // Header
         Rectangle {
             Layout.fillWidth: true
-            height: 52
+            Layout.preferredHeight: 52
             color: "transparent"
 
             RowLayout {
@@ -81,62 +85,22 @@ Dialog {
                     Layout.fillWidth: true
                 }
 
-                Rectangle {
-                    height: 30
-                    width: addFileRow.implicitWidth + 16
-                    radius: 15
-                    color: addFileMa.containsMouse ? FolioTheme.surfaceContainerHigh : FolioTheme.surfaceContainer
-                    border.width: 1
-                    border.color: FolioTheme.outlineVariant
-
-                    Row {
-                        id: addFileRow
-                        anchors.centerIn: parent
-                        spacing: 4
-                        MaterialIcon {
-                            iconName: "add"
-                            iconSize: 15
-                            color: FolioTheme.onSurface
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                        Text {
-                            text: "画像を追加"
-                            font.pixelSize: 12
-                            color: FolioTheme.onSurface
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                    }
-
-                    MouseArea {
-                        id: addFileMa
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.addMoreFilesRequested()
-                    }
+                FolioPillButton {
+                    text: "画像を追加"
+                    iconName: "add"
+                    iconSize: 15
+                    buttonHeight: 30
+                    cornerRadius: 15
+                    onClicked: root.addMoreFilesRequested()
                 }
 
-                Rectangle {
-                    width: 30
-                    height: 30
-                    radius: 15
-                    color: closeDlgMa.containsMouse ? FolioTheme.hoverOverlay : "transparent"
-                    MaterialIcon {
-                        anchors.centerIn: parent
-                        iconName: "close"
-                        iconSize: 18
-                        color: FolioTheme.onSurfaceVariant
-                    }
-                    MouseArea {
-                        id: closeDlgMa
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            libraryStore.clearPendingImport()
-                            root.reject()
-                        }
-                    }
+                FolioIconButton {
+                    iconName: "close"
+                    iconSize: 18
+                    buttonSize: 30
+                    iconColor: FolioTheme.onSurfaceVariant
+                    toolTipText: "閉じる"
+                    onClicked: root.reject()
                 }
             }
 
@@ -170,7 +134,7 @@ Dialog {
                 // Preview strip
                 Flickable {
                     Layout.fillWidth: true
-                    height: 110
+                    Layout.preferredHeight: 110
                     contentWidth: previewRow.implicitWidth
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
@@ -181,6 +145,7 @@ Dialog {
                         Repeater {
                             model: libraryStore.pendingImportPaths
                             delegate: Rectangle {
+                                id: thumbCard
                                 required property string modelData
                                 required property int index
                                 width: 96
@@ -188,13 +153,13 @@ Dialog {
                                 radius: 8
                                 color: FolioTheme.surfaceContainerLowest
                                 border.width: 1
-                                border.color: index === 0 ? FolioTheme.focusAccent : FolioTheme.outlineVariant
+                                border.color: thumbCard.index === 0 ? FolioTheme.focusAccent : FolioTheme.outlineVariant
                                 clip: true
 
                                 Image {
                                     anchors.fill: parent
                                     anchors.margins: 2
-                                    source: libraryStore.pendingImportThumbUrl(modelData)
+                                    source: libraryStore.pendingImportThumbUrl(thumbCard.modelData)
                                     fillMode: Image.PreserveAspectCrop
                                     asynchronous: true
                                 }
@@ -211,7 +176,7 @@ Dialog {
                                     Text {
                                         id: pgBadge
                                         anchors.centerIn: parent
-                                        text: String(index + 1)
+                                        text: String(thumbCard.index + 1)
                                         font.pixelSize: 10
                                         color: "#FFFFFF"
                                     }
@@ -225,7 +190,7 @@ Dialog {
                                     spacing: 3
 
                                     Rectangle {
-                                        visible: index > 0
+                                        visible: thumbCard.index > 0
                                         width: 20
                                         height: 20
                                         radius: 10
@@ -239,12 +204,12 @@ Dialog {
                                         MouseArea {
                                             anchors.fill: parent
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: libraryStore.movePendingImport(index, -1)
+                                            onClicked: libraryStore.movePendingImport(thumbCard.index, -1)
                                         }
                                     }
 
                                     Rectangle {
-                                        visible: index + 1 < libraryStore.pendingImportPaths.length
+                                        visible: thumbCard.index + 1 < libraryStore.pendingImportPaths.length
                                         width: 20
                                         height: 20
                                         radius: 10
@@ -258,11 +223,12 @@ Dialog {
                                         MouseArea {
                                             anchors.fill: parent
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: libraryStore.movePendingImport(index, 1)
+                                            onClicked: libraryStore.movePendingImport(thumbCard.index, 1)
                                         }
                                     }
 
                                     Rectangle {
+                                        visible: libraryStore.pendingImportPaths.length > 1
                                         width: 20
                                         height: 20
                                         radius: 10
@@ -276,7 +242,7 @@ Dialog {
                                         MouseArea {
                                             anchors.fill: parent
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: libraryStore.removePendingImportAt(index)
+                                            onClicked: libraryStore.removePendingImportAt(thumbCard.index)
                                         }
                                     }
                                 }
@@ -289,7 +255,7 @@ Dialog {
                 Rectangle {
                     visible: libraryStore.pendingImportPaths.length > 1
                     Layout.fillWidth: true
-                    height: 40
+                    Layout.preferredHeight: 40
                     radius: 8
                     color: FolioTheme.surfaceContainer
                     border.width: 1
@@ -306,26 +272,27 @@ Dialog {
                                 { single: false, label: "1 枚ずつ別々の作品として取り込む" }
                             ]
                             delegate: Rectangle {
+                                id: modeBtn
                                 required property var modelData
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 radius: 6
-                                readonly property bool active: root.importAsSingle === modelData.single
+                                readonly property bool active: root.importAsSingle === modeBtn.modelData.single
                                 color: active ? FolioTheme.surfaceContainerLowest : "transparent"
                                 border.width: active ? 1 : 0
                                 border.color: FolioTheme.outlineVariant
 
                                 Text {
                                     anchors.centerIn: parent
-                                    text: modelData.label
+                                    text: modeBtn.modelData.label
                                     font.pixelSize: 12
-                                    font.weight: active ? Font.Medium : Font.Normal
-                                    color: active ? FolioTheme.onSurface : FolioTheme.onSurfaceVariant
+                                    font.weight: modeBtn.active ? Font.Medium : Font.Normal
+                                    color: modeBtn.active ? FolioTheme.onSurface : FolioTheme.onSurfaceVariant
                                 }
                                 MouseArea {
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.importAsSingle = modelData.single
+                                    onClicked: root.importAsSingle = modeBtn.modelData.single
                                 }
                             }
                         }
@@ -346,6 +313,7 @@ Dialog {
                             color: FolioTheme.onSurfaceVariant
                         }
                         TextField {
+                            id: impTitleField
                             Layout.fillWidth: true
                             text: root.draftTitle
                             onTextChanged: root.draftTitle = text
@@ -355,8 +323,8 @@ Dialog {
                             background: Rectangle {
                                 radius: 8
                                 color: FolioTheme.surfaceContainerLowest
-                                border.width: parent.activeFocus ? 1.5 : 1
-                                border.color: parent.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
+                                border.width: impTitleField.activeFocus ? 1.5 : 1
+                                border.color: impTitleField.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
                             }
                         }
                     }
@@ -380,8 +348,8 @@ Dialog {
                             background: Rectangle {
                                 radius: 8
                                 color: FolioTheme.surfaceContainerLowest
-                                border.width: parent.activeFocus ? 1.5 : 1
-                                border.color: parent.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
+                                border.width: impArtistField.activeFocus ? 1.5 : 1
+                                border.color: impArtistField.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
                             }
                         }
                     }
@@ -410,7 +378,7 @@ Dialog {
                         }
                         Rectangle {
                             Layout.fillWidth: true
-                            height: 36
+                            Layout.preferredHeight: 36
                             radius: 8
                             color: FolioTheme.surfaceContainer
                             border.width: 1
@@ -425,22 +393,23 @@ Dialog {
                                         { k: "derivative", l: "二次創作" }
                                     ]
                                     delegate: Rectangle {
+                                        id: wkBtn
                                         required property var modelData
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
                                         radius: 6
-                                        readonly property bool active: root.draftWorkKind === modelData.k
+                                        readonly property bool active: root.draftWorkKind === wkBtn.modelData.k
                                         color: active ? FolioTheme.surfaceContainerLowest : "transparent"
                                         Text {
                                             anchors.centerIn: parent
-                                            text: modelData.l
+                                            text: wkBtn.modelData.l
                                             font.pixelSize: 12
-                                            color: active ? FolioTheme.onSurface : FolioTheme.onSurfaceVariant
+                                            color: wkBtn.active ? FolioTheme.onSurface : FolioTheme.onSurfaceVariant
                                         }
                                         MouseArea {
                                             anchors.fill: parent
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: root.draftWorkKind = modelData.k
+                                            onClicked: root.draftWorkKind = wkBtn.modelData.k
                                         }
                                     }
                                 }
@@ -458,7 +427,7 @@ Dialog {
                         }
                         Rectangle {
                             Layout.fillWidth: true
-                            height: 36
+                            Layout.preferredHeight: 36
                             radius: 8
                             color: FolioTheme.surfaceContainer
                             border.width: 1
@@ -473,22 +442,23 @@ Dialog {
                                         { k: "manga", l: "漫画" }
                                     ]
                                     delegate: Rectangle {
+                                        id: mkBtn
                                         required property var modelData
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
                                         radius: 6
-                                        readonly property bool active: root.draftMediaKind === modelData.k
+                                        readonly property bool active: root.draftMediaKind === mkBtn.modelData.k
                                         color: active ? FolioTheme.surfaceContainerLowest : "transparent"
                                         Text {
                                             anchors.centerIn: parent
-                                            text: modelData.l
+                                            text: mkBtn.modelData.l
                                             font.pixelSize: 12
-                                            color: active ? FolioTheme.onSurface : FolioTheme.onSurfaceVariant
+                                            color: mkBtn.active ? FolioTheme.onSurface : FolioTheme.onSurfaceVariant
                                         }
                                         MouseArea {
                                             anchors.fill: parent
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: root.draftMediaKind = modelData.k
+                                            onClicked: root.draftMediaKind = mkBtn.modelData.k
                                         }
                                     }
                                 }
@@ -507,6 +477,7 @@ Dialog {
                         color: FolioTheme.onSurfaceVariant
                     }
                     TextField {
+                        id: impSeriesField
                         Layout.fillWidth: true
                         text: root.draftSeries
                         onTextChanged: root.draftSeries = text
@@ -516,8 +487,8 @@ Dialog {
                         background: Rectangle {
                             radius: 8
                             color: FolioTheme.surfaceContainerLowest
-                            border.width: parent.activeFocus ? 1.5 : 1
-                            border.color: parent.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
+                            border.width: impSeriesField.activeFocus ? 1.5 : 1
+                            border.color: impSeriesField.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
                         }
                     }
                     SingleValueSuggestionsRow {
@@ -531,13 +502,14 @@ Dialog {
 
                 // Characters
                 ChipTokenEditor {
+                    id: importCharactersEditor
                     Layout.fillWidth: true
                     title: "キャラクター"
                     placeholder: "キャラクター名を入力して Enter..."
                     suggestionKind: "character"
                     items: root.draftCharacters
                     onAddRequested: function(token) {
-                        var list = root.draftCharacters.slice()
+                        const list = root.draftCharacters.slice()
                         if (list.indexOf(token) < 0) {
                             list.push(token)
                             root.draftCharacters = list
@@ -550,13 +522,14 @@ Dialog {
 
                 // Tags
                 ChipTokenEditor {
+                    id: importTagsEditor
                     Layout.fillWidth: true
                     title: "タグ"
                     placeholder: "タグを入力して Enter..."
                     suggestionKind: "tag"
                     items: root.draftTags
                     onAddRequested: function(token) {
-                        var list = root.draftTags.slice()
+                        const list = root.draftTags.slice()
                         if (list.indexOf(token) < 0) {
                             list.push(token)
                             root.draftTags = list
@@ -581,6 +554,7 @@ Dialog {
                             color: FolioTheme.onSurfaceVariant
                         }
                         TextField {
+                            id: impUrlField
                             Layout.fillWidth: true
                             text: root.draftSourceUrl
                             onTextChanged: root.draftSourceUrl = text
@@ -590,8 +564,8 @@ Dialog {
                             background: Rectangle {
                                 radius: 8
                                 color: FolioTheme.surfaceContainerLowest
-                                border.width: parent.activeFocus ? 1.5 : 1
-                                border.color: parent.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
+                                border.width: impUrlField.activeFocus ? 1.5 : 1
+                                border.color: impUrlField.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
                             }
                         }
                     }
@@ -605,6 +579,7 @@ Dialog {
                             color: FolioTheme.onSurfaceVariant
                         }
                         TextField {
+                            id: impLabelField
                             Layout.fillWidth: true
                             text: root.draftSourceLabel
                             onTextChanged: root.draftSourceLabel = text
@@ -614,8 +589,8 @@ Dialog {
                             background: Rectangle {
                                 radius: 8
                                 color: FolioTheme.surfaceContainerLowest
-                                border.width: parent.activeFocus ? 1.5 : 1
-                                border.color: parent.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
+                                border.width: impLabelField.activeFocus ? 1.5 : 1
+                                border.color: impLabelField.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
                             }
                         }
                     }
@@ -631,6 +606,7 @@ Dialog {
                         color: FolioTheme.onSurfaceVariant
                     }
                     TextArea {
+                        id: impNoteArea
                         Layout.fillWidth: true
                         Layout.minimumHeight: 70
                         text: root.draftNote
@@ -642,8 +618,8 @@ Dialog {
                         background: Rectangle {
                             radius: 8
                             color: FolioTheme.surfaceContainerLowest
-                            border.width: parent.activeFocus ? 1.5 : 1
-                            border.color: parent.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
+                            border.width: impNoteArea.activeFocus ? 1.5 : 1
+                            border.color: impNoteArea.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
                         }
                     }
                 }
@@ -653,7 +629,7 @@ Dialog {
         // Footer
         Rectangle {
             Layout.fillWidth: true
-            height: 58
+            Layout.preferredHeight: 58
             color: FolioTheme.surfaceContainer
 
             Rectangle {
@@ -674,10 +650,7 @@ Dialog {
 
                 Button {
                     text: "キャンセル"
-                    onClicked: {
-                        libraryStore.clearPendingImport()
-                        root.reject()
-                    }
+                    onClicked: root.reject()
                 }
 
                 Button {
@@ -685,7 +658,9 @@ Dialog {
                     text: "ライブラリに保存"
                     enabled: libraryStore.pendingImportPaths.length > 0
                     onClicked: {
-                        var ok = libraryStore.commitPendingImport(
+                        importCharactersEditor.commitDraft()
+                        importTagsEditor.commitDraft()
+                        const ok = libraryStore.commitPendingImport(
                             root.importAsSingle,
                             root.draftTitle,
                             root.draftArtist,

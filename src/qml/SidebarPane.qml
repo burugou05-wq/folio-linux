@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -9,96 +11,57 @@ Rectangle {
     signal openSyncDialog()
     signal openHelpDialog()
 
-    component SidebarSectionHeader: Rectangle {
-        property string title: ""
-        property bool expanded: true
-        signal toggled()
+    property string filterText: ""
 
-        width: ListView.view ? ListView.view.width : parent.width
-        height: 30
-        color: "transparent"
+    function matchesFilter(name: string): bool {
+        const q = root.filterText.trim().toLowerCase()
+        return q.length === 0 || name.toLowerCase().indexOf(q) >= 0
+    }
 
-        RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: 12
-            anchors.rightMargin: 10
-            spacing: 6
-
-            Text {
-                text: title
-                font.pixelSize: 11
-                font.weight: Font.Medium
-                color: FolioTheme.onSurfaceVariant
-                Layout.fillWidth: true
-                elide: Text.ElideRight
-            }
-
-            MaterialIcon {
-                iconName: expanded ? "keyboard_arrow_down" : "chevron_right"
-                iconSize: 16
-                color: FolioTheme.onSurfaceVariant
-            }
+    function buildDynamicSection(rows: var, key: string, title: string, icon: string, filterType: string, list: var, expanded: bool) {
+        const filtered = []
+        for (let i = 0; i < list.length; ++i) {
+            if (matchesFilter(list[i].name)) filtered.push(list[i])
         }
-
-        MouseArea {
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: parent.toggled()
+        if (filtered.length === 0) return
+        rows.push({ kind: "spacer" })
+        rows.push({ kind: "header", key: key, title: title + (root.filterText.trim().length > 0 ? " (" + filtered.length + ")" : ""), expanded: expanded })
+        if (!expanded && root.filterText.trim().length === 0) return
+        for (let j = 0; j < filtered.length; ++j) {
+            rows.push({ kind: "row", label: filtered[j].name, icon: icon, count: filtered[j].count, filterType: filterType, value: filtered[j].name })
         }
     }
 
-    component SidebarRow: Rectangle {
-        property string label: ""
-        property string iconName: ""
-        property int count: 0
-        property bool selected: false
-        signal activated()
-
-        width: parent ? parent.width : 220
-        height: 36
-        radius: 18
-        color: selected
-            ? FolioTheme.primaryContainer
-            : (rowMa.containsMouse ? FolioTheme.hoverOverlay : "transparent")
-
-        RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: 12
-            anchors.rightMargin: 12
-            spacing: 10
-
-            MaterialIcon {
-                iconName: parent.parent.iconName
-                iconSize: 18
-                filled: parent.parent.selected
-                color: parent.parent.selected ? FolioTheme.onPrimaryContainer : FolioTheme.onSurfaceVariant
-            }
-
-            Text {
-                text: parent.parent.label
-                font.pixelSize: 13
-                font.weight: parent.parent.selected ? Font.DemiBold : Font.Normal
-                color: parent.parent.selected ? FolioTheme.onPrimaryContainer : FolioTheme.onSurface
-                elide: Text.ElideRight
-                Layout.fillWidth: true
-            }
-
-            Text {
-                visible: parent.parent.count > 0
-                text: parent.parent.count
-                font.pixelSize: 11
-                font.features: ({ "tnum": 1 })
-                color: parent.parent.selected ? FolioTheme.onPrimaryContainer : FolioTheme.onSurfaceVariant
-            }
+    readonly property var sidebarRows: {
+        const rows = []
+        rows.push({ kind: "header", key: "library", title: "ライブラリ", expanded: libraryStore.sidebarLibraryExpanded })
+        if (libraryStore.sidebarLibraryExpanded) {
+            rows.push({ kind: "row", label: "すべての作品", icon: "grid_view", count: libraryStore.totalArtworkCount, filterType: "all", value: "" })
+            rows.push({ kind: "row", label: "お気に入り", icon: "star", count: libraryStore.favoritesCount, filterType: "favorites", value: "" })
+            rows.push({ kind: "row", label: "複数ページ作品", icon: "layers", count: libraryStore.multiPageCount, filterType: "multiPage", value: "" })
+            rows.push({ kind: "row", label: "ゴミ箱", icon: "delete", count: libraryStore.trashCount, filterType: "trash", value: "" })
         }
+        rows.push({ kind: "spacer" })
+        rows.push({ kind: "header", key: "kind", title: "区分", expanded: libraryStore.sidebarKindExpanded })
+        if (libraryStore.sidebarKindExpanded) {
+            rows.push({ kind: "row", label: "オリジナル", icon: "edit", count: libraryStore.originalCount, filterType: "original", value: "" })
+            rows.push({ kind: "row", label: "二次創作", icon: "menu_book", count: libraryStore.derivativeCount, filterType: "derivative", value: "" })
+        }
+        buildDynamicSection(rows, "series", "元作品", "auto_stories", "series", libraryStore.allSeries, libraryStore.sidebarSeriesExpanded)
+        buildDynamicSection(rows, "characters", "キャラクター", "face", "character", libraryStore.allCharacters, libraryStore.sidebarCharactersExpanded)
+        buildDynamicSection(rows, "artists", "作者", "person", "artist", libraryStore.allArtists, libraryStore.sidebarArtistsExpanded)
+        buildDynamicSection(rows, "tags", "タグ", "label", "tag", libraryStore.allTags, libraryStore.sidebarTagsExpanded)
+        return rows
+    }
 
-        MouseArea {
-            id: rowMa
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: parent.activated()
+    function toggleSection(key: string) {
+        switch (key) {
+        case "library": libraryStore.sidebarLibraryExpanded = !libraryStore.sidebarLibraryExpanded; break
+        case "kind": libraryStore.sidebarKindExpanded = !libraryStore.sidebarKindExpanded; break
+        case "series": libraryStore.sidebarSeriesExpanded = !libraryStore.sidebarSeriesExpanded; break
+        case "characters": libraryStore.sidebarCharactersExpanded = !libraryStore.sidebarCharactersExpanded; break
+        case "artists": libraryStore.sidebarArtistsExpanded = !libraryStore.sidebarArtistsExpanded; break
+        case "tags": libraryStore.sidebarTagsExpanded = !libraryStore.sidebarTagsExpanded; break
         }
     }
 
@@ -106,204 +69,179 @@ Rectangle {
         anchors.fill: parent
         spacing: 0
 
-        Flickable {
+        // Sidebar filter field
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.margins: 8
+            Layout.bottomMargin: 2
+            Layout.preferredHeight: 32
+            radius: 16
+            color: FolioTheme.surfaceContainerLowest
+            border.width: sidebarFilterField.activeFocus ? 1.5 : 1
+            border.color: sidebarFilterField.activeFocus ? FolioTheme.focusAccent : FolioTheme.outlineVariant
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 10
+                anchors.rightMargin: 6
+                spacing: 6
+
+                MaterialIcon {
+                    iconName: "search"
+                    iconSize: 14
+                    color: FolioTheme.onSurfaceVariant
+                }
+
+                TextInput {
+                    id: sidebarFilterField
+                    Layout.fillWidth: true
+                    font.pixelSize: 12
+                    color: FolioTheme.onSurface
+                    selectByMouse: true
+                    clip: true
+                    onTextChanged: root.filterText = text
+                    Keys.onEscapePressed: text = ""
+                    Accessible.name: "タグ・作者などを絞り込み"
+
+                    Text {
+                        visible: sidebarFilterField.text.length === 0
+                        text: "タグ・作者などを絞り込み"
+                        font.pixelSize: 12
+                        color: FolioTheme.onSurfaceVariant
+                        anchors.verticalCenter: parent.verticalCenter
+                        elide: Text.ElideRight
+                        width: parent.width
+                    }
+                }
+
+                FolioIconButton {
+                    visible: sidebarFilterField.text.length > 0
+                    iconName: "close"
+                    iconSize: 13
+                    buttonSize: 20
+                    iconColor: FolioTheme.onSurfaceVariant
+                    toolTipText: "絞り込みをクリア"
+                    onClicked: sidebarFilterField.text = ""
+                }
+            }
+        }
+
+        ListView {
+            id: sidebarList
             Layout.fillWidth: true
             Layout.fillHeight: true
-            contentHeight: sidebarContent.implicitHeight + 16
+            Layout.leftMargin: 8
+            Layout.rightMargin: 8
             clip: true
             boundsBehavior: Flickable.StopAtBounds
+            spacing: 2
+            model: root.sidebarRows
+            reuseItems: true
+            cacheBuffer: 400
 
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-            Column {
-                id: sidebarContent
-                width: parent.width - 16
-                x: 8
-                y: 8
-                spacing: 2
+            delegate: Loader {
+                id: rowLoader
+                required property var modelData
+                width: sidebarList.width
+                sourceComponent: rowLoader.modelData.kind === "header" ? headerComp
+                    : (rowLoader.modelData.kind === "spacer" ? spacerComp : rowComp)
 
-                // ライブラリ
-                SidebarSectionHeader {
-                    width: parent.width
-                    title: "ライブラリ"
-                    expanded: libraryStore.sidebarLibraryExpanded
-                    onToggled: libraryStore.sidebarLibraryExpanded = !libraryStore.sidebarLibraryExpanded
-                }
-                Column {
-                    width: parent.width
-                    spacing: 2
-                    visible: libraryStore.sidebarLibraryExpanded
-
-                    SidebarRow {
-                        width: parent.width
-                        label: "すべての作品"
-                        iconName: "grid_view"
-                        count: libraryStore.totalArtworkCount
-                        selected: libraryStore.selectedFilterType === "all" && !libraryStore.hasSelectedArtwork
-                        onActivated: libraryStore.navigateToFilter("all")
-                    }
-                    SidebarRow {
-                        width: parent.width
-                        label: "お気に入り"
-                        iconName: "star"
-                        count: libraryStore.favoritesCount
-                        selected: libraryStore.selectedFilterType === "favorites" && !libraryStore.hasSelectedArtwork
-                        onActivated: libraryStore.navigateToFilter("favorites")
-                    }
-                    SidebarRow {
-                        width: parent.width
-                        label: "複数ページ作品"
-                        iconName: "layers"
-                        count: libraryStore.multiPageCount
-                        selected: libraryStore.selectedFilterType === "multiPage" && !libraryStore.hasSelectedArtwork
-                        onActivated: libraryStore.navigateToFilter("multiPage")
-                    }
+                Component {
+                    id: spacerComp
+                    Item { height: 6 }
                 }
 
-                Item { width: 1; height: 6 }
+                Component {
+                    id: headerComp
+                    Rectangle {
+                        height: 30
+                        color: "transparent"
 
-                // 区分
-                SidebarSectionHeader {
-                    width: parent.width
-                    title: "区分"
-                    expanded: libraryStore.sidebarKindExpanded
-                    onToggled: libraryStore.sidebarKindExpanded = !libraryStore.sidebarKindExpanded
-                }
-                Column {
-                    width: parent.width
-                    spacing: 2
-                    visible: libraryStore.sidebarKindExpanded
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 10
+                            spacing: 6
 
-                    SidebarRow {
-                        width: parent.width
-                        label: "オリジナル"
-                        iconName: "edit"
-                        count: libraryStore.originalCount
-                        selected: libraryStore.selectedFilterType === "original" && !libraryStore.hasSelectedArtwork
-                        onActivated: libraryStore.navigateToFilter("original")
-                    }
-                    SidebarRow {
-                        width: parent.width
-                        label: "二次創作"
-                        iconName: "menu_book"
-                        count: libraryStore.derivativeCount
-                        selected: libraryStore.selectedFilterType === "derivative" && !libraryStore.hasSelectedArtwork
-                        onActivated: libraryStore.navigateToFilter("derivative")
-                    }
-                }
+                            Text {
+                                text: rowLoader.modelData.title
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                                color: FolioTheme.onSurfaceVariant
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                            }
 
-                // 元作品
-                Item { width: 1; height: 6; visible: libraryStore.allSeries.length > 0 }
-                SidebarSectionHeader {
-                    width: parent.width
-                    visible: libraryStore.allSeries.length > 0
-                    title: "元作品"
-                    expanded: libraryStore.sidebarSeriesExpanded
-                    onToggled: libraryStore.sidebarSeriesExpanded = !libraryStore.sidebarSeriesExpanded
-                }
-                Column {
-                    width: parent.width
-                    spacing: 2
-                    visible: libraryStore.allSeries.length > 0 && libraryStore.sidebarSeriesExpanded
-                    Repeater {
-                        model: libraryStore.allSeries
-                        delegate: SidebarRow {
-                            required property var modelData
-                            width: parent.width
-                            label: modelData.name
-                            iconName: "auto_stories"
-                            count: modelData.count
-                            selected: libraryStore.selectedFilterType === "series"
-                                      && libraryStore.selectedFilterValue === modelData.name
-                                      && !libraryStore.hasSelectedArtwork
-                            onActivated: libraryStore.navigateToFilter("series", modelData.name)
+                            MaterialIcon {
+                                iconName: rowLoader.modelData.expanded ? "keyboard_arrow_down" : "chevron_right"
+                                iconSize: 16
+                                color: FolioTheme.onSurfaceVariant
+                            }
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.toggleSection(rowLoader.modelData.key)
                         }
                     }
                 }
 
-                // キャラクター
-                Item { width: 1; height: 6; visible: libraryStore.allCharacters.length > 0 }
-                SidebarSectionHeader {
-                    width: parent.width
-                    visible: libraryStore.allCharacters.length > 0
-                    title: "キャラクター"
-                    expanded: libraryStore.sidebarCharactersExpanded
-                    onToggled: libraryStore.sidebarCharactersExpanded = !libraryStore.sidebarCharactersExpanded
-                }
-                Column {
-                    width: parent.width
-                    spacing: 2
-                    visible: libraryStore.allCharacters.length > 0 && libraryStore.sidebarCharactersExpanded
-                    Repeater {
-                        model: libraryStore.allCharacters
-                        delegate: SidebarRow {
-                            required property var modelData
-                            width: parent.width
-                            label: modelData.name
-                            iconName: "face"
-                            count: modelData.count
-                            selected: libraryStore.selectedFilterType === "character"
-                                      && libraryStore.selectedFilterValue === modelData.name
-                                      && !libraryStore.hasSelectedArtwork
-                            onActivated: libraryStore.navigateToFilter("character", modelData.name)
-                        }
-                    }
-                }
+                Component {
+                    id: rowComp
+                    Rectangle {
+                        id: sideRow
+                        readonly property bool selected: libraryStore.selectedFilterType === rowLoader.modelData.filterType
+                            && (rowLoader.modelData.value.length === 0 || libraryStore.selectedFilterValue === rowLoader.modelData.value)
+                            && !libraryStore.hasSelectedArtwork
+                        height: 36
+                        radius: 18
+                        color: selected
+                            ? FolioTheme.primaryContainer
+                            : (rowMa.containsMouse ? FolioTheme.hoverOverlay : "transparent")
+                        Accessible.role: Accessible.Button
+                        Accessible.name: rowLoader.modelData.label
 
-                // 作者
-                Item { width: 1; height: 6; visible: libraryStore.allArtists.length > 0 }
-                SidebarSectionHeader {
-                    width: parent.width
-                    visible: libraryStore.allArtists.length > 0
-                    title: "作者"
-                    expanded: libraryStore.sidebarArtistsExpanded
-                    onToggled: libraryStore.sidebarArtistsExpanded = !libraryStore.sidebarArtistsExpanded
-                }
-                Column {
-                    width: parent.width
-                    spacing: 2
-                    visible: libraryStore.allArtists.length > 0 && libraryStore.sidebarArtistsExpanded
-                    Repeater {
-                        model: libraryStore.allArtists
-                        delegate: SidebarRow {
-                            required property var modelData
-                            width: parent.width
-                            label: modelData.name
-                            iconName: "person"
-                            count: modelData.count
-                            selected: libraryStore.selectedFilterType === "artist"
-                                      && libraryStore.selectedFilterValue === modelData.name
-                                      && !libraryStore.hasSelectedArtwork
-                            onActivated: libraryStore.navigateToFilter("artist", modelData.name)
-                        }
-                    }
-                }
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            spacing: 10
 
-                // タグ
-                Item { width: 1; height: 6; visible: libraryStore.allTags.length > 0 }
-                SidebarSectionHeader {
-                    width: parent.width
-                    visible: libraryStore.allTags.length > 0
-                    title: "タグ"
-                    expanded: libraryStore.sidebarTagsExpanded
-                    onToggled: libraryStore.sidebarTagsExpanded = !libraryStore.sidebarTagsExpanded
-                }
-                Column {
-                    width: parent.width
-                    spacing: 2
-                    visible: libraryStore.allTags.length > 0 && libraryStore.sidebarTagsExpanded
-                    Repeater {
-                        model: libraryStore.allTags
-                        delegate: SidebarRow {
-                            required property var modelData
-                            width: parent.width
-                            label: modelData.name
-                            iconName: "label"
-                            count: modelData.count
-                            selected: libraryStore.selectedFilterType === "tag"
-                                      && libraryStore.selectedFilterValue === modelData.name
-                                      && !libraryStore.hasSelectedArtwork
-                            onActivated: libraryStore.navigateToFilter("tag", modelData.name)
+                            MaterialIcon {
+                                iconName: rowLoader.modelData.icon
+                                iconSize: 18
+                                filled: sideRow.selected
+                                color: sideRow.selected ? FolioTheme.onPrimaryContainer : FolioTheme.onSurfaceVariant
+                            }
+
+                            Text {
+                                text: rowLoader.modelData.label
+                                font.pixelSize: 13
+                                font.weight: sideRow.selected ? Font.DemiBold : Font.Normal
+                                color: sideRow.selected ? FolioTheme.onPrimaryContainer : FolioTheme.onSurface
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+
+                            Text {
+                                visible: rowLoader.modelData.count > 0
+                                text: rowLoader.modelData.count
+                                font.pixelSize: 11
+                                font.features: ({ "tnum": 1 })
+                                color: sideRow.selected ? FolioTheme.onPrimaryContainer : FolioTheme.onSurfaceVariant
+                            }
+                        }
+
+                        MouseArea {
+                            id: rowMa
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: libraryStore.navigateToFilter(rowLoader.modelData.filterType, rowLoader.modelData.value)
                         }
                     }
                 }
@@ -313,13 +251,13 @@ Rectangle {
         // Bottom hairline divider + Google Drive Sync + Help bar
         Rectangle {
             Layout.fillWidth: true
-            height: 1
+            Layout.preferredHeight: 1
             color: FolioTheme.outlineVariant
         }
 
         Rectangle {
             Layout.fillWidth: true
-            height: 54
+            Layout.preferredHeight: 54
             color: FolioTheme.surfaceContainerLow
 
             RowLayout {
@@ -328,22 +266,46 @@ Rectangle {
                 anchors.rightMargin: 8
                 spacing: 4
 
-                Rectangle {
+                AbstractButton {
+                    id: syncBtn
                     Layout.fillWidth: true
-                    height: 40
-                    radius: FolioTheme.radiusSmall
-                    color: syncBtnMa.containsMouse ? FolioTheme.hoverOverlay : "transparent"
+                    Layout.preferredHeight: 40
+                    hoverEnabled: true
+                    focusPolicy: Qt.TabFocus
+                    Accessible.name: "Google Drive 同期設定"
+                    onClicked: root.openSyncDialog()
 
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 6
-                        anchors.rightMargin: 6
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 500
+                    ToolTip.text: libraryStore.lastSyncedAtText.length > 0
+                        ? "最終同期: " + libraryStore.lastSyncedAtText
+                        : "Google Drive 同期の設定"
+
+                    background: Rectangle {
+                        radius: FolioTheme.radiusSmall
+                        color: syncBtn.hovered ? FolioTheme.hoverOverlay : "transparent"
+                        border.width: syncBtn.visualFocus ? 2 : 0
+                        border.color: FolioTheme.focusAccent
+                    }
+
+                    contentItem: RowLayout {
                         spacing: 8
 
                         MaterialIcon {
-                            iconName: libraryStore.authService.signedIn ? "cloud_done" : "cloud_off"
+                            Layout.leftMargin: 6
+                            iconName: libraryStore.isSyncing ? "sync"
+                                : (libraryStore.authService.signedIn ? "cloud_done" : "cloud_off")
                             iconSize: 18
-                            color: libraryStore.authService.signedIn ? FolioTheme.success : FolioTheme.onSurfaceVariant
+                            color: libraryStore.syncStatusKind === "error" ? FolioTheme.danger
+                                : (libraryStore.authService.signedIn ? FolioTheme.success : FolioTheme.onSurfaceVariant)
+                            RotationAnimator on rotation {
+                                from: 360
+                                to: 0
+                                duration: 1200
+                                loops: Animation.Infinite
+                                running: libraryStore.isSyncing
+                            }
+                            onRotationChanged: if (!libraryStore.isSyncing && rotation !== 0) rotation = 0
                         }
 
                         ColumnLayout {
@@ -358,9 +320,10 @@ Rectangle {
                                 Layout.fillWidth: true
                             }
                             Text {
-                                text: libraryStore.authService.signedIn
-                                    ? (libraryStore.authService.signedInEmail.length > 0 ? libraryStore.authService.signedInEmail : "連携中")
-                                    : "未連携・クリックで設定"
+                                text: libraryStore.isSyncing ? "同期中..."
+                                    : (libraryStore.authService.signedIn
+                                        ? (libraryStore.authService.signedInEmail.length > 0 ? libraryStore.authService.signedInEmail : "連携中")
+                                        : "未連携・クリックで設定")
                                 font.pixelSize: 11
                                 color: FolioTheme.onSurfaceVariant
                                 elide: Text.ElideRight
@@ -368,40 +331,15 @@ Rectangle {
                             }
                         }
                     }
-
-                    MouseArea {
-                        id: syncBtnMa
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.openSyncDialog()
-                    }
                 }
 
-                Rectangle {
-                    width: 34
-                    height: 34
-                    radius: 17
-                    color: helpBtnMa.containsMouse ? FolioTheme.hoverOverlay : "transparent"
-
-                    MaterialIcon {
-                        anchors.centerIn: parent
-                        iconName: "help"
-                        iconSize: 18
-                        color: FolioTheme.onSurfaceVariant
-                    }
-
-                    ToolTip.visible: helpBtnMa.containsMouse
-                    ToolTip.text: "Folio ヘルプ・ショートカット (F1 / Ctrl+?)"
-                    ToolTip.delay: 500
-
-                    MouseArea {
-                        id: helpBtnMa
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.openHelpDialog()
-                    }
+                FolioIconButton {
+                    iconName: "help"
+                    iconSize: 18
+                    buttonSize: 34
+                    iconColor: FolioTheme.onSurfaceVariant
+                    toolTipText: "Folio ヘルプ・ショートカット (F1 / Ctrl+?)"
+                    onClicked: root.openHelpDialog()
                 }
             }
         }

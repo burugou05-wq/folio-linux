@@ -16,6 +16,7 @@ QString SidebarFilter::keyString() const {
     case SidebarFilterType::Character: return QStringLiteral("character:") + value;
     case SidebarFilterType::Artist: return QStringLiteral("artist:") + value;
     case SidebarFilterType::Series: return QStringLiteral("series:") + value;
+    case SidebarFilterType::Trash: return QStringLiteral("trash");
     }
     return QStringLiteral("all");
 }
@@ -113,15 +114,29 @@ SortOrder sortOrderFromString(const QString& raw) {
 }
 
 QString viewerLayoutToString(ViewerLayoutMode mode) {
-    return mode == ViewerLayoutMode::VerticalScroll
-        ? QStringLiteral("verticalScroll")
-        : QStringLiteral("singlePage");
+    switch (mode) {
+    case ViewerLayoutMode::VerticalScroll: return QStringLiteral("verticalScroll");
+    case ViewerLayoutMode::TwoPage: return QStringLiteral("twoPage");
+    case ViewerLayoutMode::SinglePage:
+    default: return QStringLiteral("singlePage");
+    }
 }
 
 ViewerLayoutMode viewerLayoutFromString(const QString& raw) {
-    return raw.trimmed() == QStringLiteral("verticalScroll")
-        ? ViewerLayoutMode::VerticalScroll
-        : ViewerLayoutMode::SinglePage;
+    const QString trimmed = raw.trimmed();
+    if (trimmed == QStringLiteral("verticalScroll")) return ViewerLayoutMode::VerticalScroll;
+    if (trimmed == QStringLiteral("twoPage")) return ViewerLayoutMode::TwoPage;
+    return ViewerLayoutMode::SinglePage;
+}
+
+QString readingDirectionToString(ReadingDirection dir) {
+    return dir == ReadingDirection::Rtl ? QStringLiteral("rtl") : QStringLiteral("ltr");
+}
+
+ReadingDirection readingDirectionFromString(const QString& raw) {
+    return raw.trimmed().compare(QStringLiteral("rtl"), Qt::CaseInsensitive) == 0
+        ? ReadingDirection::Rtl
+        : ReadingDirection::Ltr;
 }
 
 QUrl SourceLink::parsedUrl() const {
@@ -714,6 +729,27 @@ QString SyncSummary::summaryText() const {
         return QStringLiteral("変更はありませんでした（最新です）");
     }
     return parts.join(QStringLiteral(" / "));
+}
+
+QJsonObject TrashedArtwork::toJson() const {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("artwork"), artwork.toLocalJson());
+    obj.insert(QStringLiteral("deletedAt"), FolioDateCodec::toIsoString(deletedAt));
+    return obj;
+}
+
+std::optional<TrashedArtwork> TrashedArtwork::fromJson(const QJsonObject& obj) {
+    const QJsonValue artVal = obj.value(QStringLiteral("artwork"));
+    if (!artVal.isObject()) {
+        return std::nullopt;
+    }
+    TrashedArtwork item;
+    item.artwork = Artwork::fromLocalJson(artVal.toObject());
+    item.deletedAt = FolioDateCodec::fromIsoString(obj.value(QStringLiteral("deletedAt")).toString());
+    if (!item.deletedAt.isValid()) {
+        item.deletedAt = QDateTime::currentDateTimeUtc();
+    }
+    return item;
 }
 
 } // namespace folio

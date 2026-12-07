@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -5,6 +7,7 @@ import QtQuick.Layouts
 Dialog {
     id: root
     title: "リンクから作品を追加"
+    header: null
     modal: true
     anchors.centerIn: Overlay.overlay
     width: Math.min(parent ? parent.width - 48 : 540, 540)
@@ -13,9 +16,14 @@ Dialog {
 
     signal openPixivLoginRequested()
 
+    function openWithUrl(urlString: string) {
+        urlField.text = urlString.trim()
+        open()
+    }
+
     onOpened: {
         libraryStore.clearLinkDownloadError()
-        var clip = libraryStore.clipboardText()
+        const clip = libraryStore.clipboardText()
         if (urlField.text.trim().length === 0 && libraryStore.clipboardHasSupportedUrl()) {
             urlField.text = clip.trim()
         }
@@ -51,7 +59,7 @@ Dialog {
         // Header
         Rectangle {
             Layout.fillWidth: true
-            height: 52
+            Layout.preferredHeight: 52
             color: "transparent"
 
             RowLayout {
@@ -67,26 +75,14 @@ Dialog {
                     Layout.fillWidth: true
                 }
 
-                Rectangle {
-                    width: 30
-                    height: 30
-                    radius: 15
+                FolioIconButton {
+                    iconName: "close"
+                    iconSize: 18
+                    buttonSize: 30
                     enabled: !libraryStore.isLinkDownloading
-                    opacity: enabled ? 1.0 : 0.4
-                    color: closeMa.containsMouse ? FolioTheme.hoverOverlay : "transparent"
-                    MaterialIcon {
-                        anchors.centerIn: parent
-                        iconName: "close"
-                        iconSize: 18
-                        color: FolioTheme.onSurfaceVariant
-                    }
-                    MouseArea {
-                        id: closeMa
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.reject()
-                    }
+                    iconColor: FolioTheme.onSurfaceVariant
+                    toolTipText: "閉じる"
+                    onClicked: root.reject()
                 }
             }
 
@@ -140,7 +136,7 @@ Dialog {
                     text: "貼り付け"
                     enabled: !libraryStore.isLinkDownloading
                     onClicked: {
-                        var t = libraryStore.clipboardText()
+                        const t = libraryStore.clipboardText()
                         if (t.length > 0) urlField.text = t.trim()
                     }
                 }
@@ -149,7 +145,7 @@ Dialog {
             // Pixiv Account Status Bar
             Rectangle {
                 Layout.fillWidth: true
-                height: 44
+                Layout.preferredHeight: 44
                 radius: 8
                 color: FolioTheme.surfaceContainer
                 border.width: 1
@@ -217,7 +213,7 @@ Dialog {
             Rectangle {
                 visible: libraryStore.linkDownloadError.length > 0
                 Layout.fillWidth: true
-                implicitHeight: errCol.implicitHeight + 20
+                Layout.preferredHeight: errCol.implicitHeight + 20
                 radius: 8
                 color: Qt.rgba(FolioTheme.danger.r, FolioTheme.danger.g, FolioTheme.danger.b, 0.10)
                 border.width: 1
@@ -250,7 +246,7 @@ Dialog {
         // Footer
         Rectangle {
             Layout.fillWidth: true
-            height: 58
+            Layout.preferredHeight: 58
             color: FolioTheme.surfaceContainer
 
             Rectangle {

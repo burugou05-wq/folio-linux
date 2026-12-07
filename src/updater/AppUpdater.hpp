@@ -35,6 +35,7 @@ class AppUpdater : public QObject {
     Q_PROPERTY(qint64 packageSizeBytes READ packageSizeBytes NOTIFY statusChanged)
     Q_PROPERTY(double downloadProgress READ downloadProgress NOTIFY statusChanged)
     Q_PROPERTY(bool isPackageManaged READ isPackageManaged CONSTANT)
+    Q_PROPERTY(QString pacmanUpdateCommand READ pacmanUpdateCommand CONSTANT)
     Q_PROPERTY(QString yayUpdateCommand READ yayUpdateCommand CONSTANT)
     Q_PROPERTY(bool updateDialogRequested READ updateDialogRequested WRITE setUpdateDialogRequested NOTIFY dialogRequestedChanged)
 
@@ -52,7 +53,8 @@ public:
     qint64 packageSizeBytes() const { return m_availableRelease ? m_availableRelease->packageSizeBytes : 0; }
     double downloadProgress() const { return m_downloadProgress; }
     bool isPackageManaged() const;
-    QString yayUpdateCommand() const { return QStringLiteral("yay -Syu folio-linux"); }
+    QString pacmanUpdateCommand() const { return QStringLiteral("sudo pacman -Syu folio-linux"); }
+    QString yayUpdateCommand() const { return pacmanUpdateCommand(); }
 
     bool updateDialogRequested() const { return m_updateDialogRequested; }
     void setUpdateDialogRequested(bool v);

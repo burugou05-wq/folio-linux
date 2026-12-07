@@ -35,6 +35,21 @@ public:
 
     static QMap<QString, double> expandTokens(const QString& query);
 
+    struct ParsedQuery {
+        struct FieldFilter {
+            QString field; // "tag" | "artist" | "character" | "series" | "title" | "note" | "color"
+            QString value;
+        };
+        QVector<FieldFilter> fieldFilters;
+        QString freeText;
+    };
+
+    static ParsedQuery parseQuery(const QString& query);
+    static QVector<Artwork> filterByFieldFilters(
+        const QVector<Artwork>& artworks,
+        const QVector<ParsedQuery::FieldFilter>& filters,
+        QStringList* filterLabelsOut = nullptr);
+
 private:
     static QVector<ArtworkSearchResult> textSearch(const QString& query, const QVector<Artwork>& artworks);
     static QVector<ArtworkSearchResult> aiSearch(

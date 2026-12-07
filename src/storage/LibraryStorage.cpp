@@ -48,6 +48,14 @@ QString LibraryStorage::artworksDirectoryPath() const {
     return QDir(m_rootDir).filePath(QStringLiteral("Artworks"));
 }
 
+QString LibraryStorage::trashDirectoryPath() const {
+    return QDir(m_rootDir).filePath(QStringLiteral("Trash"));
+}
+
+QString LibraryStorage::trashMetadataPath() const {
+    return QDir(m_rootDir).filePath(QStringLiteral("trash.json"));
+}
+
 bool LibraryStorage::ensureDirectories(QString* errorOut) const {
     QDir root;
     if (!root.mkpath(m_rootDir) || !root.mkpath(artworksDirectoryPath())) {
@@ -141,6 +149,46 @@ bool LibraryStorage::saveArtworks(const QVector<Artwork>& artworks, QString* err
         return false;
     }
     return m_cacheStore.syncVisualAnalyses(artworks, errorOut);
+}
+
+QVector<TrashedArtwork> LibraryStorage::loadTrashedArtworks(QString* errorOut) const {
+    QFile file(trashMetadataPath());
+    if (!file.exists()) {
+        return {};
+    }
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (errorOut) *errorOut = file.errorString();
+        return {};
+    }
+    QJsonParseError parseErr;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parseErr);
+    if (parseErr.error != QJsonParseError::NoError || !doc.isArray()) {
+        if (errorOut) *errorOut = parseErr.errorString();
+        return {};
+    }
+    QVector<TrashedArtwork> out;
+    const QJsonArray arr = doc.array();
+    out.reserve(arr.size());
+    for (const QJsonValue& v : arr) {
+        if (v.isObject()) {
+            if (auto item = TrashedArtwork::fromJson(v.toObject())) {
+                out.append(*item);
+            }
+        }
+    }
+    return out;
+}
+
+bool LibraryStorage::saveTrashedArtworks(const QVector<TrashedArtwork>& items, QString* errorOut) const {
+    if (!ensureDirectories(errorOut)) {
+        return false;
+    }
+    QJsonArray arr;
+    for (const TrashedArtwork& item : items) {
+        arr.append(item.toJson());
+    }
+    const QByteArray bytes = QJsonDocument(arr).toJson(QJsonDocument::Indented);
+    return writeAtomicJson(trashMetadataPath(), bytes, false, errorOut);
 }
 
 bool LibraryStorage::saveVisualAnalysis(
@@ -380,10 +428,75 @@ void LibraryStorage::removePageFile(const ArtworkPage& page) const {
     QFile::remove(path);
 }
 
+QString LibraryStorage::movePageFileToTrashStaging(const ArtworkPage& page) const {
+    const QString srcPath = filePathForPage(page);
+    ThumbnailCache::shared().invalidatePath(srcPath);
+    if (!QFileInfo::exists(srcPath)) {
+        return {};
+    }
+    const QString stagingDir = QDir(trashDirectoryPath()).filePath(QStringLiteral("_pages"));
+    QDir().mkpath(stagingDir);
+    const QString destPath = QDir(stagingDir).filePath(QStringLiteral("%1_%2").arg(FolioUuid::create(), QFileInfo(srcPath).fileName()));
+    if (QFile::rename(srcPath, destPath)) {
+        return destPath;
+    }
+    if (QFile::copy(srcPath, destPath)) {
+        QFile::remove(srcPath);
+        return destPath;
+    }
+    return {};
+}
+
+bool LibraryStorage::restorePageFileFromTrashStaging(const QString& stagedPath, const ArtworkPage& page) const {
+    if (stagedPath.isEmpty() || !QFileInfo::exists(stagedPath)) {
+        return false;
+    }
+    const QString destPath = filePathForPage(page);
+    QDir().mkpath(QFileInfo(destPath).absolutePath());
+    QFile::remove(destPath);
+    if (QFile::rename(stagedPath, destPath)) {
+        return true;
+    }
+    if (QFile::copy(stagedPath, destPath)) {
+        QFile::remove(stagedPath);
+        return true;
+    }
+    return false;
+}
+
 void LibraryStorage::removeArtworkDirectory(const QString& artworkId) const {
     const QString normId = FolioUuid::normalize(artworkId);
     if (normId.isEmpty()) return;
     const QString dirPath = QDir(artworksDirectoryPath()).filePath(normId);
+    QDir(dirPath).removeRecursively();
+}
+
+bool LibraryStorage::moveArtworkToTrashDir(const QString& artworkId) const {
+    const QString normId = FolioUuid::normalize(artworkId);
+    if (normId.isEmpty()) return false;
+    const QString srcDir = QDir(artworksDirectoryPath()).filePath(normId);
+    if (!QDir(srcDir).exists()) return true;
+    QDir().mkpath(trashDirectoryPath());
+    const QString dstDir = QDir(trashDirectoryPath()).filePath(normId);
+    QDir(dstDir).removeRecursively();
+    return QDir().rename(srcDir, dstDir);
+}
+
+bool LibraryStorage::restoreArtworkFromTrashDir(const QString& artworkId) const {
+    const QString normId = FolioUuid::normalize(artworkId);
+    if (normId.isEmpty()) return false;
+    const QString srcDir = QDir(trashDirectoryPath()).filePath(normId);
+    if (!QDir(srcDir).exists()) return false;
+    QDir().mkpath(artworksDirectoryPath());
+    const QString dstDir = QDir(artworksDirectoryPath()).filePath(normId);
+    QDir(dstDir).removeRecursively();
+    return QDir().rename(srcDir, dstDir);
+}
+
+void LibraryStorage::removeTrashedArtworkDirectory(const QString& artworkId) const {
+    const QString normId = FolioUuid::normalize(artworkId);
+    if (normId.isEmpty()) return;
+    const QString dirPath = QDir(trashDirectoryPath()).filePath(normId);
     QDir(dirPath).removeRecursively();
 }
 

@@ -321,10 +321,10 @@ QQuickImageResponse* FolioImageProvider::requestImageResponse(const QString& id,
         filePath = QUrl::fromPercentEncoding(id.toUtf8());
     }
 
-    if (requestedSize.isValid() && !requestedSize.isEmpty()) {
+    if (requestedSize.width() > 0 || requestedSize.height() > 0) {
         const int reqMax = qMax(requestedSize.width(), requestedSize.height());
         if (reqMax > 0 && (!cacheThumb || reqMax < maxPixelSize)) {
-            maxPixelSize = reqMax;
+            maxPixelSize = qMin(reqMax, 4096);
         }
     }
 

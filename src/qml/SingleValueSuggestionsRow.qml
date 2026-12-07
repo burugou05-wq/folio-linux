@@ -1,6 +1,6 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
-import QtQuick.Controls
-import QtQuick.Layouts
 
 Item {
     id: root
@@ -10,7 +10,7 @@ Item {
     signal selected(string value)
 
     readonly property var items: (typeof libraryStore !== "undefined" && libraryStore)
-        ? libraryStore.suggestSingleValue(suggestionKind, query, currentValue)
+        ? libraryStore.suggestSingleValue(root.suggestionKind, root.query, root.currentValue)
         : []
 
     visible: items.length > 0
@@ -30,6 +30,7 @@ Item {
             Repeater {
                 model: root.items
                 delegate: Rectangle {
+                    id: sugChip
                     required property string modelData
                     height: 24
                     width: lbl.implicitWidth + 16
@@ -41,7 +42,7 @@ Item {
                     Text {
                         id: lbl
                         anchors.centerIn: parent
-                        text: "+ " + modelData
+                        text: "+ " + sugChip.modelData
                         font.pixelSize: 11
                         color: FolioTheme.onSurfaceVariant
                     }
@@ -51,7 +52,7 @@ Item {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: root.selected(modelData)
+                        onClicked: root.selected(sugChip.modelData)
                     }
                 }
             }

@@ -1,6 +1,6 @@
 pkgbase = folio-linux
 	pkgdesc = Native illustration and manga library for Linux (C++20 / Qt 6 / Material Design 3)
-	pkgver = 1.1.11
+	pkgver = 1.1.12
 	pkgrel = 1
 	url = https://github.com/burugou05-wq/folio-linux
 	arch = x86_64
@@ -25,11 +25,10 @@ pkgbase = folio-linux
 	depends = hicolor-icon-theme
 	optdepends = onnxruntime: on-device Japanese CLIP visual and semantic search inference
 	optdepends = qt6-avif-image-plugin: alternative Qt6 AVIF plugin (AUR)
-	optdepends = ttf-material-symbols-variable: Material Symbols Rounded UI icon font
 	provides = folio-linux
 	conflicts = folio-linux-bin
 	conflicts = folio-linux-git
-	source = folio-linux-1.1.11.tar.gz::https://github.com/burugou05-wq/folio-linux/archive/refs/tags/v1.1.11.tar.gz
+	source = folio-linux-1.1.12.tar.gz::https://github.com/burugou05-wq/folio-linux/archive/refs/tags/v1.1.12.tar.gz
 	sha256sums = b1db02f626dc581d1357aeb13308755c7d386f9164702f78eab600550df14697
 
 pkgname = folio-linux

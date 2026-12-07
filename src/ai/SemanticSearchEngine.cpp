@@ -82,6 +82,32 @@ QVector<ArtworkSearchResult> SemanticSearchEngine::search(
         return all;
     }
 
+    const ParsedQuery parsed = parseQuery(trimmed);
+    if (!parsed.fieldFilters.isEmpty()) {
+        QStringList labels;
+        const QVector<Artwork> prefiltered = filterByFieldFilters(artworks, parsed.fieldFilters, &labels);
+        if (parsed.freeText.isEmpty()) {
+            QVector<ArtworkSearchResult> out;
+            out.reserve(prefiltered.size());
+            for (const Artwork& a : prefiltered) {
+                out.append({a, 10.0, labels});
+            }
+            return out;
+        }
+        QVector<ArtworkSearchResult> sub;
+        switch (mode) {
+        case SearchMode::Text: sub = textSearch(parsed.freeText, prefiltered); break;
+        case SearchMode::Ai: sub = aiSearch(parsed.freeText, prefiltered, queryEmbedding); break;
+        case SearchMode::Unified: sub = unifiedSearch(parsed.freeText, prefiltered, queryEmbedding); break;
+        }
+        for (auto& r : sub) {
+            for (const QString& l : labels) {
+                if (!r.matchReasons.contains(l)) r.matchReasons.prepend(l);
+            }
+        }
+        return sub;
+    }
+
     switch (mode) {
     case SearchMode::Text:
         return textSearch(trimmed, artworks);
@@ -101,9 +127,11 @@ QVector<ArtworkSearchResult> SemanticSearchEngine::unifiedSearchWithAnalyzer(
     if (trimmed.isEmpty()) {
         return search(query, artworks, SearchMode::Unified);
     }
+    const ParsedQuery parsed = parseQuery(trimmed);
+    const QString textForEmbedding = parsed.freeText.trimmed();
     QVector<float> emb;
-    if (analyzer && analyzer->isSemanticModelReady()) {
-        emb = analyzer->encodeTextQuery(trimmed);
+    if (!textForEmbedding.isEmpty() && analyzer && analyzer->isSemanticModelReady()) {
+        emb = analyzer->encodeTextQuery(textForEmbedding);
     }
     return unifiedSearch(trimmed, artworks, emb);
 }
@@ -117,8 +145,25 @@ QVector<ArtworkSearchResult> SemanticSearchEngine::unifiedSearch(
         return search(query, artworks, SearchMode::Unified);
     }
 
-    const QVector<ArtworkSearchResult> textResults = textSearch(trimmed, artworks);
-    const QVector<ArtworkSearchResult> aiResults = aiSearch(trimmed, artworks, queryEmbedding);
+    const ParsedQuery parsed = parseQuery(trimmed);
+    QVector<Artwork> candidateArtworks = artworks;
+    QStringList prefixLabels;
+    QString effectiveText = trimmed;
+    if (!parsed.fieldFilters.isEmpty()) {
+        candidateArtworks = filterByFieldFilters(artworks, parsed.fieldFilters, &prefixLabels);
+        effectiveText = parsed.freeText.trimmed();
+        if (effectiveText.isEmpty()) {
+            QVector<ArtworkSearchResult> out;
+            out.reserve(candidateArtworks.size());
+            for (const Artwork& a : candidateArtworks) {
+                out.append({a, 10.0, prefixLabels});
+            }
+            return out;
+        }
+    }
+
+    const QVector<ArtworkSearchResult> textResults = textSearch(effectiveText, candidateArtworks);
+    const QVector<ArtworkSearchResult> aiResults = aiSearch(effectiveText, candidateArtworks, queryEmbedding);
 
     QMap<QString, ArtworkSearchResult> aiById;
     for (const auto& r : aiResults) {
@@ -131,6 +176,9 @@ QVector<ArtworkSearchResult> SemanticSearchEngine::unifiedSearch(
     for (const auto& textHit : textResults) {
         seen.insert(textHit.artwork.id);
         QStringList combinedReasons = textHit.matchReasons;
+        for (const QString& l : prefixLabels) {
+            if (!combinedReasons.contains(l)) combinedReasons.prepend(l);
+        }
         double aiScore = 0.0;
 
         if (aiById.contains(textHit.artwork.id)) {
@@ -148,7 +196,11 @@ QVector<ArtworkSearchResult> SemanticSearchEngine::unifiedSearch(
 
     for (const auto& aiHit : aiResults) {
         if (!seen.contains(aiHit.artwork.id)) {
-            merged.append(aiHit);
+            ArtworkSearchResult hit = aiHit;
+            for (const QString& l : prefixLabels) {
+                if (!hit.matchReasons.contains(l)) hit.matchReasons.prepend(l);
+            }
+            merged.append(hit);
         }
     }
 
@@ -156,6 +208,126 @@ QVector<ArtworkSearchResult> SemanticSearchEngine::unifiedSearch(
         return a.score > b.score;
     });
     return merged;
+}
+
+SemanticSearchEngine::ParsedQuery SemanticSearchEngine::parseQuery(const QString& query) {
+    ParsedQuery out;
+    const QString trimmed = query.trimmed();
+    if (trimmed.isEmpty()) return out;
+
+    // Tokenize respecting double quotes
+    QStringList tokens;
+    QString current;
+    bool inQuotes = false;
+    for (int i = 0; i < trimmed.size(); ++i) {
+        const QChar ch = trimmed.at(i);
+        if (ch == QLatin1Char('"')) {
+            inQuotes = !inQuotes;
+            continue;
+        }
+        if (!inQuotes && ch.isSpace()) {
+            if (!current.isEmpty()) {
+                tokens.append(current);
+                current.clear();
+            }
+        } else {
+            current.append(ch);
+        }
+    }
+    if (!current.isEmpty()) {
+        tokens.append(current);
+    }
+
+    auto canonicalField = [](const QString& key) -> QString {
+        const QString k = key.toLower().trimmed();
+        if (k == QStringLiteral("tag") || k == QStringLiteral("tags") || k == QStringLiteral("タグ")) return QStringLiteral("tag");
+        if (k == QStringLiteral("artist") || k == QStringLiteral("author") || k == QStringLiteral("作者")) return QStringLiteral("artist");
+        if (k == QStringLiteral("character") || k == QStringLiteral("char") || k == QStringLiteral("キャラ") || k == QStringLiteral("キャラクター")) return QStringLiteral("character");
+        if (k == QStringLiteral("series") || k == QStringLiteral("source") || k == QStringLiteral("原作") || k == QStringLiteral("シリーズ")) return QStringLiteral("series");
+        if (k == QStringLiteral("title") || k == QStringLiteral("タイトル")) return QStringLiteral("title");
+        if (k == QStringLiteral("note") || k == QStringLiteral("memo") || k == QStringLiteral("メモ")) return QStringLiteral("note");
+        if (k == QStringLiteral("color") || k == QStringLiteral("colour") || k == QStringLiteral("色")) return QStringLiteral("color");
+        return {};
+    };
+
+    QStringList freeParts;
+    for (const QString& tok : tokens) {
+        int colonIdx = tok.indexOf(QLatin1Char(':'));
+        if (colonIdx < 0) colonIdx = tok.indexOf(QChar(0xFF1A)); // full-width '：'
+        if (colonIdx > 0) {
+            const QString field = canonicalField(tok.left(colonIdx));
+            const QString val = tok.mid(colonIdx + 1).trimmed();
+            if (!field.isEmpty() && !val.isEmpty()) {
+                out.fieldFilters.append({field, val.toLower()});
+                continue;
+            }
+        }
+        freeParts.append(tok);
+    }
+    out.freeText = freeParts.join(QLatin1Char(' '));
+    return out;
+}
+
+QVector<Artwork> SemanticSearchEngine::filterByFieldFilters(
+    const QVector<Artwork>& artworks,
+    const QVector<ParsedQuery::FieldFilter>& filters,
+    QStringList* filterLabelsOut) {
+    if (filters.isEmpty()) return artworks;
+
+    QSet<QString> labelsSet;
+    QVector<Artwork> out;
+    out.reserve(artworks.size());
+
+    for (const Artwork& art : artworks) {
+        bool allMatch = true;
+        for (const auto& f : filters) {
+            bool matched = false;
+            if (f.field == QStringLiteral("tag")) {
+                for (const QString& t : art.tags) {
+                    if (t.toLower().contains(f.value)) { matched = true; break; }
+                }
+                if (matched) labelsSet.insert(QStringLiteral("タグ"));
+            } else if (f.field == QStringLiteral("artist")) {
+                matched = art.artist.toLower().contains(f.value);
+                if (matched) labelsSet.insert(QStringLiteral("作者"));
+            } else if (f.field == QStringLiteral("character")) {
+                for (const QString& c : art.characters) {
+                    if (c.toLower().contains(f.value)) { matched = true; break; }
+                }
+                if (matched) labelsSet.insert(QStringLiteral("キャラクター"));
+            } else if (f.field == QStringLiteral("series")) {
+                matched = art.sourceSeries.toLower().contains(f.value);
+                if (matched) labelsSet.insert(QStringLiteral("元作品"));
+            } else if (f.field == QStringLiteral("title")) {
+                matched = art.displayTitle().toLower().contains(f.value);
+                if (matched) labelsSet.insert(QStringLiteral("タイトル"));
+            } else if (f.field == QStringLiteral("note")) {
+                matched = art.note.toLower().contains(f.value);
+                if (matched) labelsSet.insert(QStringLiteral("メモ"));
+            } else if (f.field == QStringLiteral("color")) {
+                if (art.visualAnalysis.has_value()) {
+                    for (const QString& c : art.visualAnalysis->colorTags) {
+                        if (c.toLower().contains(f.value)) { matched = true; break; }
+                    }
+                }
+                if (matched) labelsSet.insert(QStringLiteral("色調"));
+            }
+            if (!matched) {
+                allMatch = false;
+                break;
+            }
+        }
+        if (allMatch) {
+            out.append(art);
+        }
+    }
+
+    if (filterLabelsOut) {
+        QStringList labels = labelsSet.values();
+        std::sort(labels.begin(), labels.end());
+        *filterLabelsOut = labels;
+    }
+    return out;
 }
 
 QVector<ArtworkSearchResult> SemanticSearchEngine::findVisuallySimilar(

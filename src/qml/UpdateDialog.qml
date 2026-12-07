@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -5,13 +7,14 @@ import QtQuick.Layouts
 Dialog {
     id: root
     title: "アップデート"
+    header: null
     modal: true
     anchors.centerIn: Overlay.overlay
     width: Math.min(parent ? parent.width - 48 : 500, 500)
     padding: 0
     closePolicy: Dialog.CloseOnEscape
 
-    property bool copiedYayCommand: false
+    property bool copiedPacmanCommand: false
 
     background: Rectangle {
         radius: 16
@@ -26,7 +29,7 @@ Dialog {
         // Header
         Rectangle {
             Layout.fillWidth: true
-            height: 52
+            Layout.preferredHeight: 52
             color: "transparent"
 
             RowLayout {
@@ -42,24 +45,13 @@ Dialog {
                     Layout.fillWidth: true
                 }
 
-                Rectangle {
-                    width: 30
-                    height: 30
-                    radius: 15
-                    color: closeUpdMa.containsMouse ? FolioTheme.hoverOverlay : "transparent"
-                    MaterialIcon {
-                        anchors.centerIn: parent
-                        iconName: "close"
-                        iconSize: 18
-                        color: FolioTheme.onSurfaceVariant
-                    }
-                    MouseArea {
-                        id: closeUpdMa
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.accept()
-                    }
+                FolioIconButton {
+                    iconName: "close"
+                    iconSize: 18
+                    buttonSize: 30
+                    iconColor: FolioTheme.onSurfaceVariant
+                    toolTipText: "閉じる"
+                    onClicked: root.accept()
                 }
             }
 
@@ -96,7 +88,7 @@ Dialog {
             // Status summary card
             Rectangle {
                 Layout.fillWidth: true
-                implicitHeight: updStatusCol.implicitHeight + 24
+                Layout.preferredHeight: updStatusCol.implicitHeight + 24
                 radius: 10
                 color: FolioTheme.surfaceContainerLowest
                 border.width: 1
@@ -118,9 +110,12 @@ Dialog {
                             implicitHeight: 18
                         }
                         Text {
-                            text: appUpdater.statusMessage.length > 0
-                                ? appUpdater.statusMessage
-                                : "GitHub Releases で新しいバージョンを確認します。"
+                            text: {
+                                if (appUpdater.statusMessage.length > 0) return appUpdater.statusMessage
+                                if (appUpdater.hasAvailableUpdate) return "新しいバージョン v" + appUpdater.availableVersion + " が利用可能です。"
+                                if (appUpdater.statusKind === "upToDate") return "お使いのバージョンは最新です。"
+                                return "GitHub Releases で新しいバージョンを確認します。"
+                            }
                             font.pixelSize: 12
                             color: appUpdater.statusKind === "error"
                                 ? FolioTheme.danger
@@ -156,30 +151,30 @@ Dialog {
                 }
             }
 
-            // Arch Linux / yay package-managed command box
+            // Arch Linux pacman repository command box
             Rectangle {
                 visible: appUpdater.isPackageManaged
                 Layout.fillWidth: true
-                implicitHeight: yayCol.implicitHeight + 20
+                Layout.preferredHeight: pacCol.implicitHeight + 20
                 radius: 10
                 color: FolioTheme.surfaceContainer
                 border.width: 1
                 border.color: FolioTheme.outlineVariant
 
                 ColumnLayout {
-                    id: yayCol
+                    id: pacCol
                     anchors.fill: parent
                     anchors.margins: 10
                     spacing: 6
 
                     Text {
-                        text: "パッケージ管理インストール（pacman / AUR）"
+                        text: "パッケージ管理インストール（pacman リポジトリ）"
                         font.pixelSize: 12
                         font.weight: Font.Medium
                         color: FolioTheme.onSurface
                     }
                     Text {
-                        text: "システムパッケージとして導入されているため、yay で更新することを推奨します："
+                        text: "システムパッケージとして導入されているため、pacman から更新できます："
                         font.pixelSize: 11
                         color: FolioTheme.onSurfaceVariant
                         wrapMode: Text.WordWrap
@@ -187,7 +182,7 @@ Dialog {
                     }
                     Rectangle {
                         Layout.fillWidth: true
-                        height: 36
+                        Layout.preferredHeight: 36
                         radius: 8
                         color: FolioTheme.surfaceContainerLowest
                         border.width: 1
@@ -198,18 +193,19 @@ Dialog {
                             anchors.leftMargin: 10
                             anchors.rightMargin: 8
                             Text {
-                                text: appUpdater.yayUpdateCommand
+                                text: appUpdater.pacmanUpdateCommand
                                 font.family: "monospace"
                                 font.pixelSize: 12
                                 color: FolioTheme.onSurface
                                 Layout.fillWidth: true
                             }
                             Button {
-                                text: root.copiedYayCommand ? "コピー済み" : "コピー"
+                                text: root.copiedPacmanCommand ? "コピー済み" : "コピー"
                                 font.pixelSize: 11
                                 onClicked: {
-                                    libraryStore.copyToClipboard(appUpdater.yayUpdateCommand)
-                                    root.copiedYayCommand = true
+                                    libraryStore.copyToClipboard(appUpdater.pacmanUpdateCommand)
+                                    libraryStore.notifyToast("更新コマンドをコピーしました", false)
+                                    root.copiedPacmanCommand = true
                                 }
                             }
                         }
@@ -221,7 +217,7 @@ Dialog {
         // Footer
         Rectangle {
             Layout.fillWidth: true
-            height: 54
+            Layout.preferredHeight: 54
             color: FolioTheme.surfaceContainer
 
             Rectangle {
@@ -255,7 +251,7 @@ Dialog {
                 Button {
                     visible: !appUpdater.isPackageManaged && appUpdater.hasAvailableUpdate
                     highlighted: true
-                    text: "更新を適用"
+                    text: "リリースページを開く"
                     onClicked: appUpdater.installPortableUpdate()
                 }
 

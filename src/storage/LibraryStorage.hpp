@@ -24,11 +24,15 @@ public:
     QString syncStatePath() const;
     QString syncConfigPath() const;
     QString artworksDirectoryPath() const;
+    QString trashDirectoryPath() const;
+    QString trashMetadataPath() const;
 
     bool ensureDirectories(QString* errorOut = nullptr) const;
 
     QVector<Artwork> loadArtworks(QString* errorOut = nullptr) const;
     bool saveArtworks(const QVector<Artwork>& artworks, QString* errorOut = nullptr) const;
+    QVector<TrashedArtwork> loadTrashedArtworks(QString* errorOut = nullptr) const;
+    bool saveTrashedArtworks(const QVector<TrashedArtwork>& items, QString* errorOut = nullptr) const;
     bool saveVisualAnalysis(const VisualAnalysis& analysis, const QString& artworkId, QString* errorOut = nullptr) const;
     void removeVisualAnalysis(const QString& artworkId) const;
 
@@ -51,7 +55,12 @@ public:
     QString filePathForPage(const ArtworkPage& page) const;
     std::optional<ArtworkPage> importImageFile(const QString& sourcePath, const QString& artworkId, QString* errorOut = nullptr) const;
     void removePageFile(const ArtworkPage& page) const;
+    QString movePageFileToTrashStaging(const ArtworkPage& page) const;
+    bool restorePageFileFromTrashStaging(const QString& stagedPath, const ArtworkPage& page) const;
     void removeArtworkDirectory(const QString& artworkId) const;
+    bool moveArtworkToTrashDir(const QString& artworkId) const;
+    bool restoreArtworkFromTrashDir(const QString& artworkId) const;
+    void removeTrashedArtworkDirectory(const QString& artworkId) const;
 
     static bool isSupportedImagePath(const QString& path);
     static QStringList supportedImageExtensions();
